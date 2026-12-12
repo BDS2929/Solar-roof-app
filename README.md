@@ -1,0 +1,45 @@
+# Solar Roof
+
+An Android app that checks how many solar panels fit on a roof, how well they would perform given the roof's orientation and pitch, and what they would cost and save.
+
+- **Search** an address or postcode, or tap a house on the satellite map.
+- **Analyse with Google satellite data**: the Google Solar API measures each roof face (pitch, direction, shading from 3D imagery) and places panels.
+- **Trace the roof myself**: works on any house, even where Google has no data. Tap the two gutter corners first, then the rest of the roof face; the app works out which way the face points from the gutter edge. Set the pitch, and the app fits real panels on the face.
+- **Results**: panels and kWp, kWh a year, each face's share of the ideal sun, month-by-month output, system cost, year-one saving, payback, 25-year gain and CO₂ avoided. A slider changes the number of panels, with buttons for the best 25-year return and the quickest payback.
+
+## Installing on your phone
+
+Every push to `main` builds the app on GitHub. Open the **Releases** page of this repository on your Android phone, tap `solar-roof.apk` under **Assets**, then open the download. Android asks you to allow installs from your browser the first time. Later builds install over the old one.
+
+## Google API key (one-off, about 10 minutes)
+
+The map and the Solar API need a Google Cloud API key. The first launch shows these steps with tappable links.
+
+1. Create a project in the Google Cloud console (for example "Solar Roof").
+2. Turn on billing for it. Google asks for a card, but each of these APIs has 10,000 free requests a month, so personal use costs nothing.
+3. Enable **Maps JavaScript API** and **Solar API**.
+4. Credentials → Create credentials → API key. Copy it and paste it into the app.
+5. Recommended: edit the key and add a website restriction for `https://appassets.androidplatform.net/*`, and API restrictions for the two APIs above. You can also set a daily quota on the Solar API (APIs & Services → Solar API → Quotas).
+
+Optional: add the key as a repository secret called `MAPS_API_KEY` (Settings → Secrets and variables → Actions). Builds then include it, so you never type it on the phone.
+
+## How the numbers are worked out
+
+All calculations are in `app/src/main/assets/solar.js`, with tests in `tests/solar.test.js`.
+
+| Step | Method |
+|---|---|
+| Panel layout (traced roofs) | The traced outline is turned into the roof's own plane (stretched by 1/cos(pitch)), panels are tried in portrait and landscape with a gap from the roof edges, and each row is shifted sideways on its own to fit hips and odd shapes. The layout with most panels wins. |
+| Panel layout (Google) | Google's own panel positions, best first. |
+| Orientation and pitch performance | An hourly sun-path model of a typical year with UK monthly cloudiness and the Hay-Davies sky model. It gives about 958 kWh/kWp a year for a south roof at 35° near Oxford. East or west gets about 83% of that, north about 58%, and flat about 86%. |
+| Three yield estimates | Google Solar API (includes shading), PVGIS from the EU Joint Research Centre (satellite weather data, free), and the built-in model. Money figures use Google when available, otherwise PVGIS, otherwise the built-in model. |
+| Self-use and export | Monthly household demand (2,700 kWh/yr by default, higher in winter). Daytime use is met first, an optional battery shifts the surplus to the evening, and the rest is exported. |
+| Money | Cost = fixed £1,800 + £1,150 per kWp (+ battery). Savings = self-use × import price + export × export price, with 0.5%/yr panel ageing, 2%/yr price rise, and a £1,000 inverter replacement in year 12. |
+
+Defaults (all editable in Settings): electricity 32.69p/kWh (Ofgem cap Jan–Mar 2027), export 13p/kWh, 440 W panels at 1.762 × 1.134 m, 0.4 m edge gap, 14% system losses.
+
+These are estimates for comparing roofs, not a quote. An MCS-certified installer survey confirms the roof structure, wiring and any planning limits.
+
+## Signing key
+
+`app/solar-roof.keystore` signs every build with the same key, so updates install over each other. It only identifies this personal app; keep the repository private.

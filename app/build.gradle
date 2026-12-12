@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Optional: a Google API key from the MAPS_API_KEY repository secret is built in.
+// Without it, the app asks for the key on first launch instead.
+def mapsKey = (System.getenv('MAPS_API_KEY') ?: '').trim().replaceAll('[^A-Za-z0-9_\\-]', '')
+
+android {
+    namespace 'uk.solarroof.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'uk.solarroof.app'
+        minSdk 26
+        targetSdk 34
+        versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+        versionName "1.0." + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+        buildConfigField 'String', 'MAPS_API_KEY', '"' + mapsKey + '"'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    // One fixed key, so each new build installs over the previous one.
+    signingConfigs {
+        shared {
+            storeFile file('solar-roof.keystore')
+            storePassword 'solar-roof'
+            keyAlias 'solar'
+            keyPassword 'solar-roof'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.shared
+        }
+        debug {
+            signingConfig signingConfigs.shared
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

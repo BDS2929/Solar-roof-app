@@ -1,0 +1,479 @@
+/*
+ * Solar Roof - calculation engine.
+ *
+ * Pure functions with no map or Android code, so they can be unit tested in Node.
+ *   - Geometry: lat/lng <-> local metres, polygon area, point-in-polygon.
+ *   - Panel layout: fits real panel rectangles onto a traced roof face (pitch-corrected).
+ *   - Yield: an hourly sun-position model (Hay-Davies sky model) that turns
+ *     pitch + orientation into kWh per kWp, month by month.
+ *   - Google Solar API: turns a buildingInsights response into roof faces and panels.
+ *   - Money: self-consumption, export, battery, cost, payback and 25-year return.
+ */
+(function (root) {
+  'use strict';
+
+  var EARTH_R = 6371008.8;
+  var D2R = Math.PI / 180;
+  var DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  /* Monthly clearness index for southern England (share of top-of-atmosphere sunlight that
+   * reaches the ground). Gives about 1,000 kWh/m2 a year on flat ground near Oxford/London. */
+  var KT_SOUTH_ENGLAND = [0.30, 0.36, 0.39, 0.44, 0.46, 0.46, 0.47, 0.46, 0.43, 0.37, 0.32, 0.28];
+
+  /* How household electricity use spreads over the year (UK homes use more in winter). */
+  var USE_WEIGHTS = [1.20, 1.10, 1.05, 0.95, 0.90, 0.85, 0.85, 0.85, 0.90, 1.00, 1.10, 1.25];
+
+  var DEFAULTS = {
+    panelWatts: 440,        // W per panel
+    panelLength: 1.762,     // m (long side)
+    panelWidth: 1.134,      // m
+    setback: 0.4,           // m kept clear from roof edges
+    gap: 0.02,              // m between panels
+    systemLoss: 14,         // % cables, inverter, dirt (same meaning as PVGIS "loss")
+    importPrice: 32.69,     // p/kWh, Ofgem cap 1 Jan - 31 Mar 2027 (Direct Debit average)
+    exportPrice: 13,        // p/kWh Smart Export Guarantee
+    annualUse: 2700,        // kWh a year (Ofgem "medium" household)
+    homeDay: 0.5,           // share of use that can happen while the sun is up
+    fixedCost: 1800,        // GBP scaffolding, inverter, labour base
+    costPerKwp: 1150,       // GBP per kWp of panels
+    batteryKwh: 0,          // kWh battery
+    batteryCostPerKwh: 450, // GBP per kWh of battery
+    priceRise: 2,           // % a year electricity price rise
+    degradation: 0.5,       // % a year panel output loss
+    inverterReplace: 1000,  // GBP, replaced in year 12
+    years: 25,
+    co2PerKwh: 0.18         // kg CO2 per kWh of grid electricity displaced (approximate)
+  };
+
+  function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+  function sum(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += arr[i]; return s; }
+  function normAz(a) { a = a % 360; return a < 0 ? a + 360 : a; }
+
+  /* ------------------------------------------------------------------ geometry */
+
+  function projection(lat0, lng0) {
+    var ky = EARTH_R * D2R;
+    var kx = ky * Math.cos(lat0 * D2R);
+    return {
+      toXY: function (p) { return { x: (p.lng - lng0) * kx, y: (p.lat - lat0) * ky }; },
+      toLL: function (q) { return { lat: lat0 + q.y / ky, lng: lng0 + q.x / kx }; }
+    };
+  }
+
+  function centroidLL(points) {
+    var lat = 0, lng = 0;
+    for (var i = 0; i < points.length; i++) { lat += points[i].lat; lng += points[i].lng; }
+    return { lat: lat / points.length, lng: lng / points.length };
+  }
+
+  function areaXY(pts) {
+    var a = 0;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) a += (pts[j].x + pts[i].x) * (pts[j].y - pts[i].y);
+    return Math.abs(a) / 2;
+  }
+
+  /* Plan (as seen from above) area of a lat/lng polygon in m2. */
+  function areaLL(points) {
+    if (!points || points.length < 3) return 0;
+    var c = centroidLL(points), pr = projection(c.lat, c.lng);
+    return areaXY(points.map(pr.toXY));
+  }
+
+  function pointInPoly(x, y, poly) {
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function cross(ax, ay, bx, by) { return ax * by - ay * bx; }
+
+  function segmentsCross(p1, p2, p3, p4) {
+    var d1 = cross(p4.x - p3.x, p4.y - p3.y, p1.x - p3.x, p1.y - p3.y);
+    var d2 = cross(p4.x - p3.x, p4.y - p3.y, p2.x - p3.x, p2.y - p3.y);
+    var d3 = cross(p2.x - p1.x, p2.y - p1.y, p3.x - p1.x, p3.y - p1.y);
+    var d4 = cross(p2.x - p1.x, p2.y - p1.y, p4.x - p1.x, p4.y - p1.y);
+    return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  }
+
+  /* True if the axis-aligned rectangle [u0,u1]x[v0,v1] lies fully inside the polygon. */
+  function rectInPoly(u0, v0, u1, v1, poly) {
+    if (!pointInPoly(u0, v0, poly) || !pointInPoly(u1, v0, poly) ||
+        !pointInPoly(u1, v1, poly) || !pointInPoly(u0, v1, poly)) return false;
+    var i, n = poly.length;
+    for (i = 0; i < n; i++) {
+      var p = poly[i];
+      if (p.x > u0 && p.x < u1 && p.y > v0 && p.y < v1) return false;
+    }
+    var r = [{ x: u0, y: v0 }, { x: u1, y: v0 }, { x: u1, y: v1 }, { x: u0, y: v1 }];
+    for (i = 0; i < n; i++) {
+      var a = poly[i], b = poly[(i + 1) % n];
+      for (var k = 0; k < 4; k++) if (segmentsCross(a, b, r[k], r[(k + 1) % 4])) return false;
+    }
+    return true;
+  }
+
+  /* Compass direction (degrees from north, clockwise) that a roof face slopes down towards,
+   * taken as square to the first edge traced (the gutter) and pointing away from the face. */
+  function azimuthFromGutter(points) {
+    if (!points || points.length < 3) return 180;
+    var c = centroidLL(points), pr = projection(c.lat, c.lng);
+    var a = pr.toXY(points[0]), b = pr.toXY(points[1]), m = { x: 0, y: 0 };
+    var ex = b.x - a.x, ey = b.y - a.y;
+    var nx = ey, ny = -ex;
+    if (nx * (m.x - a.x) + ny * (m.y - a.y) > 0) { nx = -nx; ny = -ny; }
+    return normAz(Math.atan2(nx, ny) / D2R);
+  }
+
+  function compassName(az) {
+    var names = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
+    return names[Math.round(normAz(az) / 45) % 8];
+  }
+
+  function compassShort(az) {
+    var names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return names[Math.round(normAz(az) / 45) % 8];
+  }
+
+  /* ------------------------------------------------------------------ panel layout */
+
+  /*
+   * Fits panels onto one roof face.
+   * face: { points: [{lat,lng}...] as seen from above, pitch: degrees, azimuth: degrees (downslope) }
+   * Works in the roof's own plane: u runs along the gutter, v runs up the slope (stretched by
+   * 1/cos(pitch) so distances are true roof distances). Tries portrait and landscape, several
+   * row offsets, and shifts each row sideways on its own, keeping the layout with most panels.
+   */
+  function layoutFace(face, opts) {
+    opts = opts || {};
+    var L = opts.panelLength || DEFAULTS.panelLength;
+    var W = opts.panelWidth || DEFAULTS.panelWidth;
+    var s = opts.setback != null ? opts.setback : DEFAULTS.setback;
+    var g = opts.gap != null ? opts.gap : DEFAULTS.gap;
+    var pts = face.points || [];
+    var empty = { panels: [], count: 0, orientation: null, planArea: 0, roofArea: 0 };
+    if (pts.length < 3) return empty;
+
+    var pitch = clamp(face.pitch || 0, 0, 70);
+    var cosP = Math.cos(pitch * D2R);
+    var A = (face.azimuth == null ? 180 : face.azimuth) * D2R;
+    var sinA = Math.sin(A), cosA = Math.cos(A);
+    var c = centroidLL(pts), pr = projection(c.lat, c.lng);
+    var xy = pts.map(pr.toXY);
+    var planArea = areaXY(xy);
+
+    var uv = xy.map(function (p) {
+      var u = p.x * cosA - p.y * sinA;
+      var vPlan = -p.x * sinA - p.y * cosA;
+      return { x: u, y: vPlan / cosP };
+    });
+    var minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    uv.forEach(function (p) {
+      minU = Math.min(minU, p.x); maxU = Math.max(maxU, p.x);
+      minV = Math.min(minV, p.y); maxV = Math.max(maxV, p.y);
+    });
+
+    var STEPS = 8;
+    function tryOrientation(w, h) {
+      var best = [];
+      for (var ov = 0; ov < STEPS; ov++) {
+        var rects = [];
+        for (var v = minV + s + ov * (h + g) / STEPS; v + h + s <= maxV + 1e-9; v += h + g) {
+          var bestRow = [];
+          for (var ou = 0; ou < STEPS; ou++) {
+            var row = [];
+            for (var u = minU + s + ou * (w + g) / STEPS; u + w + s <= maxU + 1e-9; u += w + g) {
+              if (rectInPoly(u - s, v - s, u + w + s, v + h + s, uv)) row.push([u, v, u + w, v + h]);
+            }
+            if (row.length > bestRow.length) bestRow = row;
+          }
+          rects = rects.concat(bestRow);
+        }
+        if (rects.length > best.length) best = rects;
+      }
+      return best;
+    }
+
+    var portrait = tryOrientation(W, L);
+    var landscape = tryOrientation(L, W);
+    var use = landscape.length > portrait.length ? landscape : portrait;
+    var orientation = use === landscape ? 'landscape' : 'portrait';
+    if (!use.length) orientation = null;
+
+    function back(u, v) {
+      var vp = v * cosP;
+      return pr.toLL({ x: u * cosA - vp * sinA, y: -u * sinA - vp * cosA });
+    }
+    var panels = use.map(function (r) {
+      return {
+        corners: [back(r[0], r[1]), back(r[2], r[1]), back(r[2], r[3]), back(r[0], r[3])],
+        center: back((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+      };
+    });
+    return { panels: panels, count: panels.length, orientation: orientation, planArea: planArea, roofArea: planArea / cosP };
+  }
+
+  /* Corners of a panel drawn from its centre (used for Google Solar API panels). */
+  function panelCorners(center, azimuth, pitch, alongSlope, across) {
+    var pr = projection(center.lat, center.lng);
+    var A = azimuth * D2R, sinA = Math.sin(A), cosA = Math.cos(A);
+    var hv = alongSlope * Math.cos((pitch || 0) * D2R) / 2, hu = across / 2;
+    function pt(u, vp) { return pr.toLL({ x: u * cosA - vp * sinA, y: -u * sinA - vp * cosA }); }
+    return [pt(-hu, -hv), pt(hu, -hv), pt(hu, hv), pt(-hu, hv)];
+  }
+
+  /* ------------------------------------------------------------------ yield model */
+
+  function clearnessIndex(lat) {
+    var f = clamp(1 - 0.011 * (lat - 51.5), 0.85, 1.12);
+    return KT_SOUTH_ENGLAND.map(function (k) { return k * f; });
+  }
+
+  function erbsMonthlyDiffuse(kt, sunsetHourAngleDeg) {
+    if (sunsetHourAngleDeg <= 81.4) return 1.391 - 3.560 * kt + 4.189 * kt * kt - 2.137 * kt * kt * kt;
+    return 1.311 - 3.022 * kt + 3.427 * kt * kt - 1.821 * kt * kt * kt;
+  }
+
+  /*
+   * Sunlight on a tilted plane, kWh/m2 per month, from an hourly simulation of a typical year.
+   * tilt: degrees from flat; azimuth: degrees from north the face points to (180 = south).
+   */
+  function planeIrradiation(lat, tilt, azimuth) {
+    var phi = lat * D2R, beta = tilt * D2R, A = azimuth * D2R;
+    var nE = Math.sin(beta) * Math.sin(A), nN = Math.sin(beta) * Math.cos(A), nU = Math.cos(beta);
+    var kt = clearnessIndex(lat);
+    var rho = 0.2;
+    var poa = new Array(12).fill(0), ghi = new Array(12).fill(0);
+    var day = 0;
+    for (var m = 0; m < 12; m++) {
+      for (var d = 0; d < DAYS_IN_MONTH[m]; d++) {
+        day++;
+        var delta = 23.45 * D2R * Math.sin(2 * Math.PI * (284 + day) / 365);
+        var i0 = 1367 * (1 + 0.033 * Math.cos(2 * Math.PI * day / 365));
+        var ws = Math.acos(clamp(-Math.tan(phi) * Math.tan(delta), -1, 1)) / D2R;
+        var kd = clamp(erbsMonthlyDiffuse(kt[m], ws), 0.1, 1);
+        for (var step = 0; step < 48; step++) {
+          var w = (step * 0.5 + 0.25 - 12) * 15 * D2R;
+          var sU = Math.sin(phi) * Math.sin(delta) + Math.cos(phi) * Math.cos(delta) * Math.cos(w);
+          if (sU <= 0) continue;
+          var sE = -Math.cos(delta) * Math.sin(w);
+          var sN = Math.cos(phi) * Math.sin(delta) - Math.sin(phi) * Math.cos(delta) * Math.cos(w);
+          var g0h = i0 * sU;
+          var gh = kt[m] * g0h;
+          var dh = kd * gh, bh = gh - dh;
+          var cosT = Math.max(0, nE * sE + nN * sN + nU * sU);
+          var rb = Math.min(cosT / Math.max(sU, 0.05), 8);
+          var ai = bh / g0h;
+          var diffuse = dh * (ai * rb + (1 - ai) * (1 + Math.cos(beta)) / 2);
+          var refl = gh * rho * (1 - Math.cos(beta)) / 2;
+          poa[m] += (bh * rb + diffuse + refl) * 0.5 / 1000;
+          ghi[m] += gh * 0.5 / 1000;
+        }
+      }
+    }
+    return { monthly: poa, annual: sum(poa), ghiMonthly: ghi, ghiAnnual: sum(ghi) };
+  }
+
+  /* kWh per kWp per month for a face, after system losses and temperature/low-light losses. */
+  function yieldPerKwp(lat, tilt, azimuth, systemLossPct) {
+    var loss = (systemLossPct == null ? DEFAULTS.systemLoss : systemLossPct) / 100;
+    var pr = (1 - loss) * 0.94;
+    var irr = planeIrradiation(lat, tilt, azimuth);
+    var monthly = irr.monthly.map(function (x) { return x * pr; });
+    return { monthly: monthly, annual: sum(monthly), irradiation: irr.annual };
+  }
+
+  /* Best pitch for a south face at this latitude, and its yield (searched in 1 degree steps). */
+  var bestCache = {};
+  function bestOrientation(lat, systemLossPct) {
+    var key = lat.toFixed(1) + '|' + systemLossPct;
+    if (bestCache[key]) return bestCache[key];
+    var best = { tilt: 0, annual: 0 };
+    for (var t = 20; t <= 50; t += 1) {
+      var y = yieldPerKwp(lat, t, 180, systemLossPct).annual;
+      if (y > best.annual) best = { tilt: t, annual: y };
+    }
+    bestCache[key] = best;
+    return best;
+  }
+
+  /* Share of the best possible yield this pitch/orientation gets (1 = ideal). */
+  function orientationFactor(lat, tilt, azimuth, systemLossPct) {
+    return yieldPerKwp(lat, tilt, azimuth, systemLossPct).annual / bestOrientation(lat, systemLossPct).annual;
+  }
+
+  /* Normalised monthly shape (sums to 1) for spreading an annual figure over months. */
+  function monthlyShape(lat, tilt, azimuth) {
+    var m = planeIrradiation(lat, tilt, azimuth).monthly, t = sum(m);
+    return m.map(function (x) { return t > 0 ? x / t : 1 / 12; });
+  }
+
+  /* ------------------------------------------------------------------ Google Solar API */
+
+  /*
+   * Reads a buildingInsights:findClosest response.
+   * Returns roof faces (segments) and every candidate panel in Google's placement order
+   * (Google's configs use "the first N panels", best first).
+   */
+  function parseBuildingInsights(bi) {
+    var sp = (bi && bi.solarPotential) || {};
+    var segs = (sp.roofSegmentStats || []).map(function (s, i) {
+      return {
+        index: i,
+        pitch: s.pitchDegrees || 0,
+        azimuth: s.azimuthDegrees || 0,
+        area: (s.stats && s.stats.areaMeters2) || 0,
+        groundArea: (s.stats && s.stats.groundAreaMeters2) || 0,
+        center: s.center ? { lat: s.center.latitude, lng: s.center.longitude } : null
+      };
+    });
+    var panels = (sp.solarPanels || []).map(function (p) {
+      return {
+        center: { lat: p.center.latitude, lng: p.center.longitude },
+        orientation: p.orientation || 'PORTRAIT',
+        segmentIndex: p.segmentIndex || 0,
+        dcKwh: p.yearlyEnergyDcKwh || 0
+      };
+    });
+    return {
+      center: bi && bi.center ? { lat: bi.center.latitude, lng: bi.center.longitude } : null,
+      imageryQuality: bi && bi.imageryQuality,
+      imageryDate: bi && bi.imageryDate ? bi.imageryDate.year + '-' + String(bi.imageryDate.month).padStart(2, '0') : null,
+      maxPanels: sp.maxArrayPanelsCount || panels.length,
+      panelWatts: sp.panelCapacityWatts || 400,
+      panelHeight: sp.panelHeightMeters || 1.879,
+      panelWidth: sp.panelWidthMeters || 1.045,
+      maxSunshineHours: sp.maxSunshineHoursPerYear || null,
+      roofArea: (sp.wholeRoofStats && sp.wholeRoofStats.areaMeters2) || null,
+      carbonKgPerMwh: sp.carbonOffsetFactorKgPerMwh || null,
+      segments: segs,
+      panels: panels
+    };
+  }
+
+  /* Map outline of each Google panel (long side runs down the slope for PORTRAIT). */
+  function googlePanelOutline(model, panel) {
+    var seg = model.segments[panel.segmentIndex] || { azimuth: 180, pitch: 0 };
+    var portrait = panel.orientation !== 'LANDSCAPE';
+    var along = portrait ? model.panelHeight : model.panelWidth;
+    var across = portrait ? model.panelWidth : model.panelHeight;
+    return panelCorners(panel.center, seg.azimuth, seg.pitch, along, across);
+  }
+
+  /* ------------------------------------------------------------------ money */
+
+  /*
+   * monthlyGen: AC kWh per month in year one.  kwp: system size.  opts: settings.
+   * Self-use model: of each month's demand, a share (homeDay) can line up with sunshine;
+   * direct use saturates smoothly as generation grows. A battery moves leftover daytime
+   * generation into the evening, limited by its size, the leftover and the evening demand.
+   */
+  function finance(monthlyGen, kwp, opts) {
+    var o = Object.assign({}, DEFAULTS, opts || {});
+    var wsum = sum(USE_WEIGHTS);
+    var direct = 0, battery = 0, exported = 0, gen = sum(monthlyGen);
+    var monthly = [];
+    for (var m = 0; m < 12; m++) {
+      var G = monthlyGen[m];
+      var C = o.annualUse * USE_WEIGHTS[m] / wsum;
+      var day = C * o.homeDay;
+      var S = day > 0 ? day * (1 - Math.exp(-G / day)) : 0;
+      var excess = Math.max(0, G - S);
+      var evening = Math.max(0, C - S);
+      var days = DAYS_IN_MONTH[m];
+      var B = 0;
+      if (o.batteryKwh > 0) {
+        var perDay = Math.min(o.batteryKwh * 0.9, excess / days, evening / days);
+        B = perDay * days * 0.85 * 0.9;
+      }
+      var E = Math.max(0, excess - B / 0.9);
+      direct += S; battery += B; exported += E;
+      monthly.push({ gen: G, use: C, selfUse: S + B, exported: E });
+    }
+    var pvCost = kwp > 0 ? o.fixedCost + o.costPerKwp * kwp : 0;
+    var batteryCost = o.batteryKwh > 0 ? o.batteryKwh * o.batteryCostPerKwh : 0;
+    var cost = pvCost + batteryCost;
+    var imp = o.importPrice / 100, exp = o.exportPrice / 100;
+    var year1 = (direct + battery) * imp + exported * exp;
+
+    var cumulative = -cost, payback = null, net = -cost, yearly = [];
+    for (var y = 1; y <= o.years; y++) {
+      var fade = Math.pow(1 - o.degradation / 100, y - 1);
+      var rise = Math.pow(1 + o.priceRise / 100, y - 1);
+      var saving = ((direct + battery) * imp * rise + exported * exp) * fade;
+      var spend = (y === 12 && kwp > 0) ? o.inverterReplace : 0;
+      var before = cumulative;
+      cumulative += saving - spend;
+      if (payback === null && cumulative >= 0 && saving > 0) {
+        payback = (y - 1) + (-before) / Math.max(saving - spend, 1e-9);
+      }
+      yearly.push(cumulative);
+    }
+    net = cumulative;
+    return {
+      generation: gen,
+      selfUse: direct + battery,
+      selfUseShare: gen > 0 ? (direct + battery) / gen : 0,
+      coverShare: o.annualUse > 0 ? (direct + battery) / o.annualUse : 0,
+      exported: exported,
+      pvCost: pvCost,
+      batteryCost: batteryCost,
+      cost: cost,
+      savingYear1: year1,
+      billSaving: (direct + battery) * imp,
+      exportIncome: exported * exp,
+      payback: payback,
+      net: net,
+      cumulative: yearly,
+      co2Kg: gen * o.co2PerKwh,
+      monthly: monthly
+    };
+  }
+
+  /*
+   * panelMonthly: array (best panel first) of 12-month AC kWh for each panel.
+   * Tries every panel count and returns the one with the best 25-year return and the
+   * one with the quickest payback.
+   */
+  function bestSize(panelMonthly, panelWatts, opts) {
+    var acc = new Array(12).fill(0), best = null, quickest = null;
+    for (var n = 1; n <= panelMonthly.length; n++) {
+      for (var m = 0; m < 12; m++) acc[m] += panelMonthly[n - 1][m];
+      var f = finance(acc.slice(), n * panelWatts / 1000, opts);
+      if (!best || f.net > best.net) best = { n: n, net: f.net, payback: f.payback };
+      if (f.payback !== null && (!quickest || f.payback < quickest.payback)) quickest = { n: n, net: f.net, payback: f.payback };
+    }
+    return { best: best, quickest: quickest };
+  }
+
+  var Solar = {
+    DEFAULTS: DEFAULTS,
+    MONTHS: MONTHS,
+    projection: projection,
+    centroidLL: centroidLL,
+    areaLL: areaLL,
+    pointInPoly: pointInPoly,
+    rectInPoly: rectInPoly,
+    azimuthFromGutter: azimuthFromGutter,
+    compassName: compassName,
+    compassShort: compassShort,
+    layoutFace: layoutFace,
+    panelCorners: panelCorners,
+    planeIrradiation: planeIrradiation,
+    yieldPerKwp: yieldPerKwp,
+    bestOrientation: bestOrientation,
+    orientationFactor: orientationFactor,
+    monthlyShape: monthlyShape,
+    parseBuildingInsights: parseBuildingInsights,
+    googlePanelOutline: googlePanelOutline,
+    finance: finance,
+    bestSize: bestSize,
+    sum: sum
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = Solar;
+  else root.Solar = Solar;
+})(typeof window !== 'undefined' ? window : this);

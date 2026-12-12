@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A sun over a tilted solar panel. Safe zone is the middle 66dp of 108dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFB020"
+        android:pathData="M54,30m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFB020"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M54,16v3.5M54,40.5v3.5M40,30h3.5M64.5,30h3.5M44.1,20.1l2.5,2.5M61.4,37.4l2.5,2.5M44.1,39.9l2.5,-2.5M61.4,22.6l2.5,-2.5" />
+    <path
+        android:fillColor="#4DD4FF"
+        android:pathData="M36,52h36l8,26h-52z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0D1321"
+        android:strokeWidth="1.8"
+        android:pathData="M54,52v26M33.5,60.7h41M31,69.3h46M42,52l-4,26M66,52l4,26" />
+</vector>

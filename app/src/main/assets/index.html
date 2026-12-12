@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Solar Roof</title>
+<style>
+  :root {
+    --ink: #F4F6FB;
+    --muted: #9AA6BF;
+    --line: rgba(255,255,255,0.10);
+    --panel: rgba(13,19,33,0.94);
+    --panel-solid: #0D1321;
+    --card: rgba(255,255,255,0.05);
+    --sun: #FFB020;
+    --sun-deep: #E8890C;
+    --good: #43D17A;
+    --warn: #FF8A4D;
+    --bad: #FF5C6C;
+    --sky: #4DD4FF;
+    --radius: 18px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0B0F1A; color: var(--ink);
+    font: 15px/1.4 Roboto, "Segoe UI", system-ui, sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  #map { position: absolute; inset: 0; background: #1A2233; }
+
+  /* top bar */
+  #bar { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 8px; z-index: 5; }
+  #searchForm { flex: 1; display: flex; background: var(--panel); border-radius: 14px; border: 1px solid var(--line);
+    box-shadow: 0 6px 20px rgba(0,0,0,.35); overflow: hidden; }
+  #q { flex: 1; min-width: 0; border: 0; background: transparent; padding: 12px 14px; outline: none; }
+  #q::placeholder { color: var(--muted); }
+  .icon { width: 46px; height: 46px; flex: none; display: grid; place-items: center; border: 1px solid var(--line);
+    background: var(--panel); border-radius: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  #searchForm .icon { border: 0; box-shadow: none; border-radius: 0; background: transparent; }
+  .icon svg { width: 22px; height: 22px; stroke: var(--ink); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* toast */
+  #toast { position: absolute; left: 50%; top: 66px; transform: translateX(-50%); z-index: 6; max-width: calc(100% - 24px);
+    background: rgba(13,19,33,.92); border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px;
+    font-size: 13.5px; color: var(--ink); opacity: 0; pointer-events: none; transition: opacity .25s; text-align: center; }
+  #toast.show { opacity: 1; }
+
+  /* bottom sheet */
+  #sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; background: var(--panel);
+    border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); border-top: 1px solid var(--line);
+    box-shadow: 0 -10px 30px rgba(0,0,0,.4); max-height: 62vh; display: flex; flex-direction: column; transition: max-height .25s; }
+  #sheet.collapsed { max-height: 92px; }
+  #sheet.hidden { display: none; }
+  #grab { flex: none; padding: 9px 0 4px; display: grid; place-items: center; }
+  #grab::before { content: ""; width: 42px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.25); }
+  #sheetBody { overflow-y: auto; padding: 4px 16px 18px; -webkit-overflow-scrolling: touch; }
+  h2 { font-size: 18px; margin: 2px 0 6px; font-weight: 600; }
+  h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .wrap { flex-wrap: wrap; }
+  .grow { flex: 1; }
+  .btn { border: 0; border-radius: 12px; padding: 12px 14px; background: rgba(255,255,255,.09); font-weight: 600; }
+  .btn.primary { background: var(--sun); color: #1B1300; }
+  .btn.block { width: 100%; margin-top: 8px; }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); }
+  .btn.danger { background: rgba(255,92,108,.15); color: #FFB3BA; }
+  .btn:disabled { opacity: .4; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 11px; font-size: 13.5px; }
+  .chip.on { background: var(--sun); color: #1B1300; border-color: var(--sun); font-weight: 600; }
+  .chip.link { color: var(--sun); border-color: rgba(255,176,32,.4); }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 4px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; }
+  .stat b { display: block; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .stat.sun b { color: var(--sun); }
+  .stat.good b { color: var(--good); }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px; }
+  .line { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .line:last-child { border-bottom: 0; }
+  .line .v { font-weight: 600; text-align: right; }
+  .face { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .face:last-child { border-bottom: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 4px; flex: none; }
+  .face .t { flex: 1; min-width: 0; }
+  .face .t b { display: block; font-weight: 600; }
+  .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; margin-top: 5px; }
+  .bar i { display: block; height: 100%; border-radius: 3px; }
+  .pct { font-weight: 700; min-width: 44px; text-align: right; }
+
+  input[type=range] { width: 100%; accent-color: var(--sun); margin: 8px 0 2px; height: 28px; }
+  .slider-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .slider-head b { font-size: 17px; }
+
+  .notice { border-radius: 12px; padding: 10px 12px; background: rgba(77,212,255,.08); border: 1px solid rgba(77,212,255,.25); font-size: 13.5px; }
+  .notice.warn { background: rgba(255,138,77,.10); border-color: rgba(255,138,77,.35); }
+  .notice.err { background: rgba(255,92,108,.10); border-color: rgba(255,92,108,.35); }
+
+  .spinner { width: 26px; height: 26px; border-radius: 50%; border: 3px solid rgba(255,255,255,.15); border-top-color: var(--sun);
+    animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  svg.chart { width: 100%; height: auto; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 4px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+  /* full-screen overlay (setup + settings) */
+  #overlay { position: absolute; inset: 0; z-index: 10; background: var(--panel-solid); overflow-y: auto; }
+  #overlay[hidden] { display: none; }
+  #overlayBody { padding: 18px 18px 40px; max-width: 640px; margin: 0 auto; }
+  .steps { padding-left: 20px; margin: 8px 0; }
+  .steps li { margin: 8px 0; }
+  a, .a { color: var(--sun); text-decoration: none; font-weight: 600; }
+  label.f { display: block; margin: 10px 0; }
+  label.f span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  label.f input, label.f select { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.06); outline: none; }
+  label.f input:focus { border-color: var(--sun); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .key { font-family: monospace; font-size: 13px; word-break: break-all; }
+  .hl { color: var(--sun); font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<header id="bar">
+  <form id="searchForm" autocomplete="off">
+    <input id="q" type="search" placeholder="Address or postcode" enterkeyhint="search">
+    <button class="icon" type="submit" aria-label="Search">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    </button>
+  </form>
+  <button class="icon" id="locBtn" aria-label="My location">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+  </button>
+  <button class="icon" id="setBtn" aria-label="Settings">
+    <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+  </button>
+</header>
+
+<div id="toast"></div>
+
+<section id="sheet" class="hidden">
+  <div id="grab"></div>
+  <div id="sheetBody"></div>
+</section>
+
+<section id="overlay" hidden><div id="overlayBody"></div></section>
+
+<script src="solar.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
