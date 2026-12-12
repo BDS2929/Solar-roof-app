@@ -64,7 +64,7 @@
   /* ------------------------------------------------------------------ state */
 
   var settings = loadSettings();
-  var map = null, mapsReady = false, gm = null, mapTimer = null, maxImageryZoom = 20;
+  var map = null, mapsReady = false, gm = null, mapTimer = null, maxImageryZoom = 20, tilesOk = false, tileTimer = null;
   var state = {
     mode: 'idle',         // idle | picked | loading | drawing | face | results
     pick: null,           // {lat, lng, label}
@@ -144,12 +144,14 @@
 
   /* ------------------------------------------------------------------ setup / maps loading */
 
-  function showSetup(problem) {
+  function showSetup(problem, fixLink) {
     var key = apiKey();
     $('overlay').hidden = false;
     $('overlayBody').innerHTML =
       '<h2>Connect Google Maps</h2>' +
-      (problem ? '<div class="notice err">' + esc(problem) + '</div>' : '') +
+      (problem ? '<div class="notice err">' + esc(problem) +
+        (fixLink ? '<div style="margin-top:8px"><span class="a" data-link="' + fixLink + '">Open the Google Cloud page to fix it</span></div>' : '') +
+        '</div>' : '') +
       '<p class="muted">The app needs a Google Cloud API key with two APIs turned on. Google asks for a card, but personal use stays inside the free monthly allowance. Each link opens in your browser.</p>' +
       '<ol class="steps">' +
       '<li><span class="a" data-link="' + CONSOLE + 'projectcreate">Create a project</span> called <b>Solar Roof</b>.</li>' +
@@ -170,15 +172,51 @@
       var changed = v !== getPref('apiKey');
       setPref('apiKey', v);
       $('overlay').hidden = true;
-      if (mapsReady && changed) { location.reload(); return; }
+      if (reportedCode || (mapsReady && changed)) { location.reload(); return; }
       if (!mapsReady) loadMaps(v);
     });
     on('keyClose', 'click', function () { $('overlay').hidden = true; });
   }
 
+  /* Google Maps reports key and setup problems only in the console, as "...MapError" codes. */
+  var mapErrors = [];
+  var MAP_ERROR_HELP = {
+    ApiNotActivatedMapError: 'The Maps JavaScript API is not turned on for this key\'s project. Open the link below and tap Enable.',
+    ApiTargetBlockedMapError: 'The key\'s API restrictions leave out the Maps JavaScript API. Edit the key and tick Maps JavaScript API.',
+    RefererNotAllowedMapError: 'The key\'s website restriction does not match the app. Set it to exactly https://appassets.androidplatform.net/*',
+    BillingNotEnabledMapError: 'Billing is not turned on for this key\'s project.',
+    InvalidKeyMapError: 'Google says the key is not valid. Copy it again from the Credentials page.',
+    MissingKeyMapError: 'No API key was sent.',
+    ExpiredKeyMapError: 'The key has expired. Create a new one on the Credentials page.',
+    DeletedApiProjectMapError: 'The key\'s project has been deleted.',
+    ProjectDeniedMapError: 'Google has blocked this project.'
+  };
+  function noteConsole(args) {
+    var text = Array.prototype.map.call(args, function (a) { return a && a.message ? a.message : String(a); }).join(' ');
+    if (!/Google Maps|MapError|maps\.googleapis/i.test(text)) return;
+    mapErrors.push(text.slice(0, 400));
+    var code = (text.match(/([A-Za-z]+MapError)/) || [])[1];
+    if (code) reportMapError(code);
+  }
+  ['error', 'warn'].forEach(function (k) {
+    var orig = console[k];
+    console[k] = function () { try { noteConsole(arguments); } catch (e) { /* ignore */ } return orig.apply(console, arguments); };
+  });
+
+  var reportedCode = null;
+  function reportMapError(code) {
+    if (reportedCode === code) return;
+    reportedCode = code;
+    var help = MAP_ERROR_HELP[code] || 'Google Maps reported a problem with the key or project.';
+    var link = code === 'ApiNotActivatedMapError' ? CONSOLE + 'apis/library/maps-backend.googleapis.com' : CONSOLE + 'apis/credentials';
+    showSetup(help + ' (Google error: ' + code + ')', link);
+  }
+
   window.gm_authFailure = function () {
     mapsReady = false;
-    showSetup('Google rejected the API key. Check that the Maps JavaScript API is enabled, billing is on, and any website restriction is exactly https://appassets.androidplatform.net/*');
+    setTimeout(function () {
+      if (!reportedCode) showSetup('Google rejected the API key for the map. Check that the Maps JavaScript API is enabled, billing is on, and any website restriction is exactly https://appassets.androidplatform.net/*', CONSOLE + 'apis/credentials');
+    }, 400);
   };
 
   function loadMaps(key) {
@@ -212,12 +250,45 @@
     }).catch(function (e) { mapProblem('The map could not start: ' + (e && e.message ? e.message : e)); });
   };
 
+  function diagnostics() {
+    var el = $('map'), ua = navigator.userAgent;
+    var chrome = (ua.match(/Chrome\/([\d.]+)/) || [])[1] || '?';
+    var android = (ua.match(/Android ([\d.]+)/) || [])[1] || '?';
+    var lines = [
+      'App ' + appVersion() + ' · Android ' + android + ' · WebView ' + chrome,
+      'Maps API ' + ((window.google && google.maps && google.maps.version) || 'not loaded') + ' · ready ' + mapsReady + ' · tiles ' + tilesOk,
+      'Map area ' + el.clientWidth + '×' + el.clientHeight + ' · type ' + (map ? map.getMapTypeId() : '-') + ' · zoom ' + (map ? map.getZoom() : '-'),
+      'Online ' + navigator.onLine + ' · key ' + (apiKey() ? apiKey().slice(0, 8) + '…' : 'none')
+    ];
+    return lines.concat(mapErrors.slice(-3)).join('\n');
+  }
+
+  function tileProblem() {
+    sheet('<h2>The satellite picture has not loaded</h2>' +
+      '<div class="notice warn">The map started, but Google sent no picture within 15 seconds.</div>' +
+      '<p class="small">Take a screenshot of this and send it to Claude. You can also try the street map to see if any map loads.</p>' +
+      '<div class="diag">' + esc(diagnostics()) + '</div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn grow" id="tryRoad">Try the street map</button>' +
+      '<button class="btn primary grow" id="mapRetry">Try again</button></div>' +
+      '<button class="btn block ghost" id="mapKey">Check the API key</button>');
+    on('tryRoad', 'click', function () { setMapType('roadmap'); tilesOk = false; hideSheet(); tileTimer = setTimeout(function () { if (!tilesOk) tileProblem(); }, 15000); });
+    on('mapRetry', 'click', function () { location.reload(); });
+    on('mapKey', 'click', function () { showSetup(null); });
+  }
+
+  function setMapType(t) {
+    if (!map) return;
+    map.setMapTypeId(t);
+    setPref('mapType', t);
+  }
+
   function mapProblem(msg) {
     clearTimeout(mapTimer);
     if (mapsReady) return;
     $('overlay').hidden = true;
     sheet('<h2>Map problem</h2><div class="notice err">' + esc(msg) + '</div>' +
       '<p class="muted small">If this keeps happening, take a screenshot and send it to Claude.</p>' +
+      '<div class="diag">' + esc(diagnostics()) + '</div>' +
       '<button class="btn primary block" id="mapRetry">Try again</button>' +
       '<button class="btn block ghost" id="mapKey">Check the API key</button>');
     on('mapRetry', 'click', function () { location.reload(); });
@@ -232,19 +303,23 @@
     clearTimeout(mapTimer);
     var view = null;
     try { view = JSON.parse(getPref('view') || 'null'); } catch (e) { view = null; }
-    map = new gm.Map($('map'), {
+    var mapOpts = {
       center: view ? { lat: view.lat, lng: view.lng } : { lat: 52.6, lng: -1.6 },
-      zoom: view ? view.zoom : 6,
-      mapTypeId: 'satellite',
+      zoom: view ? Math.min(view.zoom, 20) : 6,
+      mapTypeId: getPref('mapType') || 'satellite',
       tilt: 0,
       heading: 0,
       disableDefaultUI: true,
       gestureHandling: 'greedy',
       clickableIcons: false,
       keyboardShortcuts: false
-    });
+    };
+    if (gm.RenderingType && gm.RenderingType.RASTER) mapOpts.renderingType = gm.RenderingType.RASTER;
+    map = new gm.Map($('map'), mapOpts);
     mapsReady = true;
     hideSheet();
+    map.addListener('tilesloaded', function () { tilesOk = true; clearTimeout(tileTimer); });
+    tileTimer = setTimeout(function () { if (!tilesOk && !reportedCode) tileProblem(); }, 15000);
     map.addListener('click', function (e) { onMapTap(fromEvent(e)); });
     map.addListener('idle', function () {
       var c = map.getCenter();
@@ -306,6 +381,12 @@
   });
 
   on('setBtn', 'click', showSettings);
+  on('typeBtn', 'click', function () {
+    if (!map) return;
+    var next = map.getMapTypeId() === 'satellite' ? 'hybrid' : 'satellite';
+    setMapType(next);
+    toast(next === 'hybrid' ? 'Satellite with street names' : 'Satellite only');
+  });
 
   /* ------------------------------------------------------------------ map taps */
 
@@ -960,6 +1041,7 @@
       '<button class="btn block ghost" id="setReset">Reset to defaults</button>' +
       '<h3>Google API key</h3><p class="key muted">' + (key ? esc(key.slice(0, 6)) + '…' + esc(key.slice(-4)) : 'not set') + '</p>' +
       '<button class="btn block" id="setKey">Change API key</button>' +
+      '<h3>Map check</h3><div class="diag">' + esc(diagnostics()) + '</div>' +
       '<p class="muted small" style="margin-top:16px">Solar Roof ' + esc(appVersion()) + '. Roof data © Google. PVGIS © European Union.</p>';
     $('overlayBody').innerHTML = html;
     $('overlay').scrollTop = 0;
