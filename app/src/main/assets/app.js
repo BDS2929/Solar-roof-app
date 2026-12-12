@@ -64,7 +64,7 @@
   /* ------------------------------------------------------------------ state */
 
   var settings = loadSettings();
-  var map = null, mapsReady = false;
+  var map = null, mapsReady = false, gm = null, mapTimer = null, maxImageryZoom = 20;
   var state = {
     mode: 'idle',         // idle | picked | loading | drawing | face | results
     pick: null,           // {lat, lng, label}
@@ -112,12 +112,25 @@
   function sheet(html, opts) {
     var el = $('sheet');
     el.classList.remove('hidden');
-    if (!(opts && opts.keepCollapsed)) el.classList.remove('collapsed');
+    if (opts && opts.collapse) el.classList.add('collapsed');
+    else if (!(opts && opts.keepCollapsed)) el.classList.remove('collapsed');
+    updateGrab();
     $('sheetBody').innerHTML = html;
     if (!(opts && opts.keepScroll)) $('sheetBody').scrollTop = 0;
   }
   function hideSheet() { $('sheet').classList.add('hidden'); }
-  $('grab').addEventListener('click', function () { $('sheet').classList.toggle('collapsed'); });
+  $('grab').addEventListener('click', function () {
+    var el = $('sheet');
+    el.classList.toggle('collapsed');
+    updateGrab();
+    if (state.mode === 'results' || state.mode === 'face') setTimeout(fitRoof, 260);
+  });
+  function updateGrab() {
+    var collapsed = $('sheet').classList.contains('collapsed');
+    var roofView = state.mode === 'results' || state.mode === 'face';
+    $('grab').setAttribute('data-label', !roofView ? '' : (collapsed ? 'Show details ▲' : 'Show the roof ▼'));
+  }
+  function collapseSheet() { $('sheet').classList.add('collapsed'); updateGrab(); }
 
   function on(id, ev, fn) { var el = $(id); if (el) el.addEventListener(ev, fn); }
 
@@ -169,19 +182,57 @@
   };
 
   function loadMaps(key) {
-    if (window.google && window.google.maps) { initMap(); return; }
+    clearTimeout(mapTimer);
+    mapTimer = setTimeout(function () {
+      if (!mapsReady) mapProblem('Google Maps did not load within 25 seconds. Check the phone is online.');
+    }, 25000);
+    if (window.google && window.google.maps) { window.__initMap(); return; }
     var s = document.createElement('script');
     s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&v=weekly&loading=async&callback=__initMap';
     s.async = true;
-    s.onerror = function () { showSetup('Could not reach Google Maps. Check the phone is online, then save again.'); };
+    s.onerror = function () { mapProblem('Could not reach Google Maps. Check the phone is online.'); };
     document.head.appendChild(s);
   }
-  window.__initMap = function () { initMap(); };
+
+  /* With loading=async the map classes only exist once their libraries are imported. */
+  window.__initMap = function () {
+    var g = window.google && window.google.maps;
+    if (!g) { mapProblem('Google Maps did not load.'); return; }
+    var names = ['core', 'maps', 'geocoding'];
+    var load = typeof g.importLibrary === 'function'
+      ? Promise.all(names.map(function (n) {
+          return g.importLibrary(n).catch(function (e) { if (n === 'geocoding') return {}; throw e; });
+        }))
+      : Promise.resolve([]);
+    load.then(function (libs) {
+      gm = Object.assign({}, g);
+      libs.forEach(function (lib) { if (lib) Object.keys(lib).forEach(function (k) { gm[k] = lib[k]; }); });
+      if (typeof gm.Map !== 'function') throw new Error('the map library is missing');
+      initMap();
+    }).catch(function (e) { mapProblem('The map could not start: ' + (e && e.message ? e.message : e)); });
+  };
+
+  function mapProblem(msg) {
+    clearTimeout(mapTimer);
+    if (mapsReady) return;
+    $('overlay').hidden = true;
+    sheet('<h2>Map problem</h2><div class="notice err">' + esc(msg) + '</div>' +
+      '<p class="muted small">If this keeps happening, take a screenshot and send it to Claude.</p>' +
+      '<button class="btn primary block" id="mapRetry">Try again</button>' +
+      '<button class="btn block ghost" id="mapKey">Check the API key</button>');
+    on('mapRetry', 'click', function () { location.reload(); });
+    on('mapKey', 'click', function () { showSetup(null); });
+  }
+
+  window.addEventListener('error', function (e) {
+    if (e && e.message) toast('Error: ' + e.message, 6000);
+  });
 
   function initMap() {
+    clearTimeout(mapTimer);
     var view = null;
     try { view = JSON.parse(getPref('view') || 'null'); } catch (e) { view = null; }
-    map = new google.maps.Map($('map'), {
+    map = new gm.Map($('map'), {
       center: view ? { lat: view.lat, lng: view.lng } : { lat: 52.6, lng: -1.6 },
       zoom: view ? view.zoom : 6,
       mapTypeId: 'satellite',
@@ -193,6 +244,7 @@
       keyboardShortcuts: false
     });
     mapsReady = true;
+    hideSheet();
     map.addListener('click', function (e) { onMapTap(fromEvent(e)); });
     map.addListener('idle', function () {
       var c = map.getCenter();
@@ -224,7 +276,7 @@
 
   function geocodeWithGoogle(q) {
     try {
-      new google.maps.Geocoder().geocode({ address: q, region: 'uk' }, function (res, status) {
+      new gm.Geocoder().geocode({ address: q, region: 'uk' }, function (res, status) {
         if (status === 'OK' && res.length) {
           var loc = res[0].geometry.location;
           goTo({ lat: loc.lat(), lng: loc.lng(), label: res[0].formatted_address });
@@ -271,7 +323,7 @@
     resetAnalysis();
     state.pick = { lat: p.lat, lng: p.lng, label: label };
     state.mode = 'picked';
-    layers.pick.push(new google.maps.Circle({
+    layers.pick.push(new gm.Circle({
       map: map, center: ll(p), radius: 1.2, strokeColor: '#FFFFFF', strokeWeight: 3, fillColor: '#FFB020', fillOpacity: 1, clickable: false
     }));
     sheet(
@@ -313,7 +365,9 @@
         state.source = 'google';
         drawGooglePanels();
         state.n = recommendedN();
-        showResults();
+        showResults({ collapse: true });
+        setTimeout(fitRoof, 280);
+        toast('Panel layout on the roof. Tap "Show details" for the numbers.', 5000);
         fetchPvgisForCurrent();
         return;
       }
@@ -349,15 +403,42 @@
     var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
     m.panels.forEach(function (p) {
       var t = hi > lo ? (p.dcKwh - lo) / (hi - lo) : 1;
-      layers.google.push(new google.maps.Polygon({
+      layers.google.push(new gm.Polygon({
         map: map, paths: S.googlePanelOutline(m, p), clickable: false,
         strokeColor: '#1B1300', strokeWeight: 0.6, fillColor: panelColour(t), fillOpacity: 0.9
       }));
     });
-    var b = new google.maps.LatLngBounds();
-    m.panels.forEach(function (p) { b.extend(p.center); });
-    if (m.center) b.extend(m.center);
-    map.fitBounds(b, { top: 70, bottom: Math.round(window.innerHeight * 0.55), left: 30, right: 30 });
+    lookUpMaxZoom(m.center || state.pick);
+  }
+
+  /* Highest zoom with satellite imagery here (often 20 or 21 in UK towns). */
+  function lookUpMaxZoom(p) {
+    maxImageryZoom = 20;
+    try {
+      if (!gm.MaxZoomService || !p) return;
+      new gm.MaxZoomService().getMaxZoomAtLatLng(p, function (r) {
+        if (r && r.status === 'OK' && r.zoom) { maxImageryZoom = Math.min(r.zoom, 21); fitRoof(); }
+      });
+    } catch (e) { /* keep 20 */ }
+  }
+
+  /* Zooms so the roof and its panels fill the part of the screen not covered by the sheet. */
+  function fitRoof() {
+    if (!map) return;
+    var pts = [];
+    if (state.source === 'google' && state.google) {
+      state.google.panels.forEach(function (p) { pts = pts.concat(S.googlePanelOutline(state.google, p)); });
+    } else {
+      state.faces.forEach(function (f) { pts = pts.concat(f.points); });
+    }
+    if (!pts.length) return;
+    var b = new gm.LatLngBounds();
+    pts.forEach(function (p) { b.extend(p); });
+    var sh = $('sheet'), covered = sh.classList.contains('hidden') ? 0 : sh.getBoundingClientRect().height;
+    map.fitBounds(b, { top: 76, bottom: Math.round(covered) + 16, left: 24, right: 24 });
+    var once = gm.event && gm.event.addListenerOnce ? gm.event.addListenerOnce : null;
+    var clamp = function () { if (map.getZoom() > maxImageryZoom) map.setZoom(maxImageryZoom); };
+    if (once) once(map, 'idle', clamp); else setTimeout(clamp, 300);
   }
 
   /* ------------------------------------------------------------------ manual tracing */
@@ -401,16 +482,16 @@
     clearLayer('draw');
     var pts = state.drawPts;
     if (pts.length >= 2) {
-      layers.draw.push(new google.maps.Polyline({
+      layers.draw.push(new gm.Polyline({
         map: map, path: pts.concat(pts.length >= 3 ? [pts[0]] : []), clickable: false,
         strokeColor: '#FFFFFF', strokeWeight: 2, strokeOpacity: 0.9
       }));
-      layers.draw.push(new google.maps.Polyline({
+      layers.draw.push(new gm.Polyline({
         map: map, path: [pts[0], pts[1]], clickable: false, strokeColor: '#4DD4FF', strokeWeight: 5
       }));
     }
     pts.forEach(function (p, i) {
-      layers.draw.push(new google.maps.Circle({
+      layers.draw.push(new gm.Circle({
         map: map, center: p, radius: 0.35, clickable: false,
         strokeColor: '#FFFFFF', strokeWeight: 2, fillColor: i < 2 ? '#4DD4FF' : '#FFB020', fillOpacity: 1
       }));
@@ -439,6 +520,7 @@
     state.editing = state.faces.length - 1;
     layoutAndDrawFace(f);
     showFaceEditor();
+    setTimeout(fitRoof, 280);
   }
 
   function layoutAndDrawFace(f) {
@@ -447,7 +529,7 @@
     if (f.arrow) f.arrow.setMap(null);
     f.panelPolys.forEach(function (p) { p.setMap(null); });
     f.panelPolys = [];
-    f.overlay = new google.maps.Polygon({
+    f.overlay = new gm.Polygon({
       map: map, paths: f.points, strokeColor: f.colour, strokeWeight: 2, fillColor: f.colour, fillOpacity: 0.12, clickable: true
     });
     f.overlay.addListener('click', function (e) {
@@ -457,12 +539,12 @@
     });
     var c = S.centroidLL(f.points), pr = S.projection(c.lat, c.lng), A = f.azimuth * Math.PI / 180;
     var tip = pr.toLL({ x: Math.sin(A) * 2.5, y: Math.cos(A) * 2.5 });
-    f.arrow = new google.maps.Polyline({
+    f.arrow = new gm.Polyline({
       map: map, path: [c, tip], clickable: false, strokeColor: '#FFFFFF', strokeWeight: 2,
-      icons: [{ icon: { path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW, scale: 3, strokeColor: '#FFFFFF', fillColor: '#FFFFFF', fillOpacity: 1 }, offset: '100%' }]
+      icons: [{ icon: { path: gm.SymbolPath.FORWARD_CLOSED_ARROW, scale: 3, strokeColor: '#FFFFFF', fillColor: '#FFFFFF', fillOpacity: 1 }, offset: '100%' }]
     });
     f.layout.panels.forEach(function (p) {
-      f.panelPolys.push(new google.maps.Polygon({
+      f.panelPolys.push(new gm.Polygon({
         map: map, paths: p.corners, clickable: false, strokeColor: '#0B0F1A', strokeWeight: 0.6, fillColor: f.colour, fillOpacity: 0.85
       }));
     });
@@ -519,7 +601,10 @@
     on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(f); });
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
     on('another', 'click', startTraceAnother);
-    on('results', 'click', function () { state.n = recommendedN(); state.mode = 'results'; showResults(); fetchPvgisForCurrent(); });
+    on('results', 'click', function () {
+      state.n = recommendedN(); state.mode = 'results';
+      showResults({ collapse: true }); setTimeout(fitRoof, 280); fetchPvgisForCurrent();
+    });
     on('delFace', 'click', function () {
       if (f.overlay) f.overlay.setMap(null);
       if (f.arrow) f.arrow.setMap(null);
@@ -718,10 +803,14 @@
       '<div class="stat good"><b>' + (fin.payback ? fmt(fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div>' +
       '</div>' +
 
+      '<button class="btn block ghost" id="viewRoof">See the layout on the roof</button>' +
       '<div class="slider-head" style="margin-top:10px"><span class="muted small">Number of panels (max ' + maxN + ')</span><b id="nVal">' + n + '</b></div>' +
       '<input type="range" id="nSlider" min="1" max="' + maxN + '" step="1" value="' + n + '">' +
       suggestionChips(best, maxN, n) +
 
+      '<p class="muted small">' + (state.source === 'google'
+        ? 'On the map: bright yellow panels produce the most, orange the least. Faint ones are spare spaces not counted.'
+        : 'On the map: each roof face has its own colour. Faint panels are spare spaces not counted.') + '</p>' +
       '<h3>Roof faces</h3><div class="card">' +
       faceRows.map(function (r) {
         var pct = Math.round(r.factor * 100);
@@ -770,6 +859,7 @@
       b.addEventListener('click', function () { state.n = +b.getAttribute('data-n'); showResults({ keepScroll: true }); });
     });
     on('editAssump', 'click', showSettings);
+    on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
     on('another', 'click', startTraceAnother);
     on('toManual', 'click', startTrace);
     on('newSearch', 'click', newSearch);

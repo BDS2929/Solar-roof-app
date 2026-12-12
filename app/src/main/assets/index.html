@@ -47,10 +47,13 @@
   #sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; background: var(--panel);
     border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); border-top: 1px solid var(--line);
     box-shadow: 0 -10px 30px rgba(0,0,0,.4); max-height: 62vh; display: flex; flex-direction: column; transition: max-height .25s; }
-  #sheet.collapsed { max-height: 92px; }
+  #sheet.collapsed { max-height: 132px; }
+  #sheet.collapsed #sheetBody { overflow: hidden; }
   #sheet.hidden { display: none; }
-  #grab { flex: none; padding: 9px 0 4px; display: grid; place-items: center; }
+  #grab { flex: none; padding: 8px 0 6px; display: grid; place-items: center; gap: 4px; }
   #grab::before { content: ""; width: 42px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.25); }
+  #grab::after { content: attr(data-label); font-size: 12px; font-weight: 600; color: var(--sun); letter-spacing: .02em; }
+  #grab:not([data-label])::after, #grab[data-label=""]::after { display: none; }
   #sheetBody { overflow-y: auto; padding: 4px 16px 18px; -webkit-overflow-scrolling: touch; }
   h2 { font-size: 18px; margin: 2px 0 6px; font-weight: 600; }
   h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
