@@ -155,3 +155,115 @@ test('Google Solar API response is read correctly', () => {
   const plan = Math.abs(a) / 2;
   assert.ok(Math.abs(plan - 1.879 * 1.045 * Math.cos(38 * Math.PI / 180)) < 0.01);
 });
+
+/* ---- Google roofs: messy panel spots become neat, non-overlapping rows ---- */
+
+/* A hipped house roughly like real Solar API output: a south and a north main face, two hip
+   ends that overlap the main faces at the corners, a tiny 2-panel patch, all with position
+   jitter and directions a few degrees off the house's real axes (house turned 12 degrees). */
+function messyBuilding() {
+  const pr = S.projection(LAT, LNG);
+  const turn = 12, rnd = (() => { let x = 7; return () => ((x = (x * 16807) % 2147483647) / 2147483647) - 0.5; })();
+  const segs = [
+    { az: 180 + turn + 4, pitch: 37, cols: 7, rows: 3, off: [0, -3] },
+    { az: 0 + turn - 5, pitch: 36, cols: 7, rows: 3, off: [0, 3] },
+    { az: 90 + turn + 3, pitch: 40, cols: 2, rows: 3, off: [6.5, 0] },
+    { az: 270 + turn - 2, pitch: 40, cols: 2, rows: 3, off: [-6.5, 0] },
+    { az: 180 + turn, pitch: 20, cols: 2, rows: 1, off: [4, -8] }
+  ];
+  const panels = [], segments = [];
+  segs.forEach((g, i) => {
+    const A = g.az * Math.PI / 180, d = { x: Math.sin(A), y: Math.cos(A) }, u = { x: Math.cos(A), y: -Math.sin(A) };
+    const T = turn * Math.PI / 180;
+    const ox = g.off[0] * Math.cos(T) + g.off[1] * Math.sin(T), oy = -g.off[0] * Math.sin(T) + g.off[1] * Math.cos(T);
+    const along = 1.879 * Math.cos(g.pitch * Math.PI / 180), across = 1.045;
+    for (let r = 0; r < g.rows; r++) for (let c = 0; c < g.cols; c++) {
+      const a = (c - (g.cols - 1) / 2) * across + rnd() * 0.5 + (r % 2) * 0.4;   // staggered rows
+      const b = (r - (g.rows - 1) / 2) * along + rnd() * 0.3;
+      const p = pr.toLL({ x: ox + u.x * a - d.x * b, y: oy + u.y * a - d.y * b });
+      panels.push({ center: { latitude: p.lat, longitude: p.lng }, orientation: 'PORTRAIT', yearlyEnergyDcKwh: 380 - i * 40 - r * 3, segmentIndex: i });
+    }
+    const c = pr.toLL({ x: ox, y: oy });
+    segments.push({ pitchDegrees: g.pitch, azimuthDegrees: g.az, stats: { areaMeters2: g.cols * g.rows * 2.2 }, center: { latitude: c.lat, longitude: c.lng } });
+  });
+  return S.parseBuildingInsights({
+    center: { latitude: LAT, longitude: LNG }, imageryQuality: 'HIGH',
+    solarPotential: { panelCapacityWatts: 400, panelHeightMeters: 1.879, panelWidthMeters: 1.045, roofSegmentStats: segments, solarPanels: panels }
+  });
+}
+
+function layoutAll(faces, opts) {
+  faces.forEach(f => { f.layout = S.layoutFace(f, opts); });
+  const order = faces.slice().sort((a, b) => b.googleDcPerKwp - a.googleDcPerKwp);
+  S.removeOverlaps(order, opts.minPanels);
+  return faces;
+}
+
+test('Google faces are squared to the house axes', () => {
+  const faces = S.googleFaces(messyBuilding(), {});
+  assert.strictEqual(faces.length, 5);
+  for (const f of faces) {
+    const off = ((f.azimuth - 12) % 90 + 90) % 90;
+    assert.ok(off < 1 || off > 89, `azimuth ${f.azimuth} not squared to 12 deg axis`);
+  }
+  assert.ok(faces[0].googleDcPerKwp > faces[1].googleDcPerKwp);
+});
+
+test('Google roof re-laid out: neat rows, no overlaps, tiny faces dropped', () => {
+  const model = messyBuilding();
+  const faces = layoutAll(S.googleFaces(model, {}), { panelLength: 1.879, panelWidth: 1.045, gap: 0.02, minPanels: 4, tidy: 0 });
+  const pr = S.projection(LAT, LNG);
+  const quads = [];
+  faces.forEach(f => f.layout.panels.forEach(p => quads.push(p.corners.map(pr.toXY))));
+  for (let i = 0; i < quads.length; i++) for (let j = i + 1; j < quads.length; j++) {
+    assert.ok(!S.quadsOverlap(quads[i], quads[j]), `panels ${i} and ${j} overlap`);
+  }
+  // the 2-panel patch is too small to bother with
+  assert.strictEqual(faces[4].layout.count, 0);
+  // the main south face keeps most of Google's 21 spots, in straight rows
+  const south = faces[0];
+  assert.ok(south.layout.count >= 14, `south face only ${south.layout.count}`);
+  // rows are evenly spaced (one grid), and every panel in a row lines up exactly
+  const A = south.azimuth * Math.PI / 180;
+  const vs = south.layout.panels.map(p => { const q = pr.toXY(p.center); return -q.x * Math.sin(A) - q.y * Math.cos(A); });
+  const rows = [...new Set(vs.map(v => v.toFixed(2)))].map(Number).sort((a, b) => a - b);
+  for (let i = 2; i < rows.length; i++) {
+    assert.ok(Math.abs((rows[i] - rows[i - 1]) - (rows[1] - rows[0])) < 0.02, `uneven rows ${rows}`);
+  }
+});
+
+test('convex hull of a square with an inside point', () => {
+  const h = S.convexHull([{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }, { x: 0, y: 2 }]);
+  assert.strictEqual(h.length, 4);
+});
+
+test('panels on a face share one grid: columns line up as well as rows', () => {
+  const faces = layoutAll(S.googleFaces(messyBuilding(), {}), { panelLength: 1.762, panelWidth: 1.134, gap: 0.02, minPanels: 4 });
+  const pr = S.projection(LAT, LNG);
+  for (const f of faces.filter(x => x.layout.count >= 4)) {
+    const A = f.azimuth * Math.PI / 180;
+    const step = (f.layout.orientation === 'landscape' ? 1.762 : 1.134) + 0.02;
+    const us = f.layout.panels.map(p => { const q = pr.toXY(p.center); return q.x * Math.cos(A) - q.y * Math.sin(A); });
+    for (const u of us) {
+      const k = (u - us[0]) / step;
+      assert.ok(Math.abs(k - Math.round(k)) < 0.02, `column off-grid on face ${f.segmentIndex}`);
+    }
+  }
+});
+
+test('tidy mode turns each face into a clean rectangular block', () => {
+  const faces = layoutAll(S.googleFaces(messyBuilding(), {}), { panelLength: 1.762, panelWidth: 1.134, gap: 0.02, minPanels: 4, tidy: 1 });
+  const pr = S.projection(LAT, LNG);
+  const south = faces[0];
+  assert.ok(south.layout.count >= 8, `south face only ${south.layout.count}`);
+  const A = south.azimuth * Math.PI / 180;
+  const cells = south.layout.panels.map(p => {
+    const q = pr.toXY(p.center);
+    return { u: +(q.x * Math.cos(A) - q.y * Math.sin(A)).toFixed(2), v: +(-q.x * Math.sin(A) - q.y * Math.cos(A)).toFixed(2) };
+  });
+  const rows = new Set(cells.map(c => c.v)), cols = new Set(cells.map(c => c.u));
+  assert.strictEqual(rows.size * cols.size, cells.length, 'not a full rectangle');
+  // a tidy layout never has more panels than the squeeze-in-most layout
+  const most = layoutAll(S.googleFaces(messyBuilding(), {}), { panelLength: 1.762, panelWidth: 1.134, gap: 0.02, minPanels: 4, tidy: 0 });
+  assert.ok(most[0].layout.count >= south.layout.count);
+});

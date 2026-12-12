@@ -393,8 +393,8 @@
   function onMapTap(p) {
     if (state.mode === 'drawing') { addPoint(p); return; }
     if (state.mode === 'loading') return;
-    if (state.mode === 'face' || (state.mode === 'results' && state.source === 'manual')) {
-      toast('Tap "Trace another face" to add a roof face, or "New search" to start again');
+    if (state.mode === 'face' || state.mode === 'results') {
+      toast('Tap a roof face to change or remove it. To check another house, tap New search.');
       return;
     }
     pick(p, null);
@@ -419,7 +419,7 @@
   }
 
   function resetAnalysis() {
-    clearLayer('pick'); clearLayer('draw'); clearLayer('google'); clearLayer('faces');
+    clearLayer('pick'); clearLayer('draw'); clearLayer('faces');
     state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0;
   }
 
@@ -444,11 +444,14 @@
         if (!model.panels.length) { googleProblem('Google found the building but no space for panels on its roof.'); return; }
         state.google = model;
         state.source = 'google';
-        drawGooglePanels();
+        clearLayer('pick');
+        state.faces = S.googleFaces(model, settings).map(prepFace);
+        relayoutAll();
+        lookUpMaxZoom(model.center || state.pick);
         state.n = recommendedN();
         showResults({ collapse: true });
         setTimeout(fitRoof, 280);
-        toast('Panel layout on the roof. Tap "Show details" for the numbers.', 5000);
+        toast('Faint panels are spare spaces. Tap a roof face to change or remove it.', 6000);
         fetchPvgisForCurrent();
         return;
       }
@@ -468,30 +471,6 @@
     on('goBack', 'click', function () { resetAnalysis(); state.mode = 'idle'; hideSheet(); });
   }
 
-  function panelColour(t) {
-    // t = 0 (weakest) .. 1 (strongest): orange-red -> amber -> yellow
-    var a = [232, 89, 12], b = [255, 176, 32], c = [255, 236, 120], r;
-    if (t < 0.5) { r = mix(a, b, t * 2); } else { r = mix(b, c, (t - 0.5) * 2); }
-    return 'rgb(' + r.join(',') + ')';
-    function mix(x, y, k) { return [0, 1, 2].map(function (i) { return Math.round(x[i] + (y[i] - x[i]) * k); }); }
-  }
-
-  function drawGooglePanels() {
-    clearLayer('google');
-    clearLayer('pick');
-    var m = state.google;
-    var vals = m.panels.map(function (p) { return p.dcKwh; });
-    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
-    m.panels.forEach(function (p) {
-      var t = hi > lo ? (p.dcKwh - lo) / (hi - lo) : 1;
-      layers.google.push(new gm.Polygon({
-        map: map, paths: S.googlePanelOutline(m, p), clickable: false,
-        strokeColor: '#1B1300', strokeWeight: 0.6, fillColor: panelColour(t), fillOpacity: 0.9
-      }));
-    });
-    lookUpMaxZoom(m.center || state.pick);
-  }
-
   /* Highest zoom with satellite imagery here (often 20 or 21 in UK towns). */
   function lookUpMaxZoom(p) {
     maxImageryZoom = 20;
@@ -504,14 +483,10 @@
   }
 
   /* Zooms so the roof and its panels fill the part of the screen not covered by the sheet. */
-  function fitRoof() {
+  function fitRoof(onlyFace) {
     if (!map) return;
     var pts = [];
-    if (state.source === 'google' && state.google) {
-      state.google.panels.forEach(function (p) { pts = pts.concat(S.googlePanelOutline(state.google, p)); });
-    } else {
-      state.faces.forEach(function (f) { pts = pts.concat(f.points); });
-    }
+    (onlyFace ? [onlyFace] : state.faces).forEach(function (f) { pts = pts.concat(f.points); });
     if (!pts.length) return;
     var b = new gm.LatLngBounds();
     pts.forEach(function (p) { b.extend(p); });
@@ -522,18 +497,100 @@
     if (once) once(map, 'idle', clamp); else setTimeout(clamp, 300);
   }
 
+  /* ------------------------------------------------------------------ roof faces: layout and drawing */
+
+  function prepFace(f) {
+    f.layout = null; f.overlay = null; f.panelPolys = [];
+    return f;
+  }
+
+  function panelColour(t) {
+    // t = 0 (weakest) .. 1 (strongest): orange-red -> amber -> yellow
+    var a = [232, 89, 12], b = [255, 176, 32], c = [255, 236, 120], r;
+    t = Math.max(0, Math.min(1, t));
+    if (t < 0.5) { r = mix(a, b, t * 2); } else { r = mix(b, c, (t - 0.5) * 2); }
+    return 'rgb(' + r.join(',') + ')';
+    function mix(x, y, k) { return [0, 1, 2].map(function (i) { return Math.round(x[i] + (y[i] - x[i]) * k); }); }
+  }
+
+  function faceFactor(f) {
+    var c = S.centroidLL(f.points);
+    return builtInYield(c.lat, f.pitch, f.azimuth).annual / S.bestOrientation(c.lat, settings.systemLoss).annual;
+  }
+
+  /* Expected DC kWh per kWp a year: decides which face keeps panels where two faces meet. */
+  function faceScore(f) {
+    if (f.googleDcPerKwp) return f.googleDcPerKwp;
+    var c = S.centroidLL(f.points);
+    return builtInYield(c.lat, f.pitch, f.azimuth).annual / (1 - settings.systemLoss / 100);
+  }
+
+  function relayoutAll() {
+    state.faces.forEach(function (f) { f.layout = S.layoutFace(f, settings); });
+    var order = state.faces.slice().sort(function (a, b) { return faceScore(b) - faceScore(a); });
+    S.removeOverlaps(order, settings.minPanels);
+    drawFaces();
+  }
+
+  function drawFaces() {
+    clearLayer('faces');
+    state.faces.forEach(function (f, idx) {
+      f.colour = panelColour((faceFactor(f) - 0.55) / 0.43);
+      f.panelPolys = [];
+      var editing = state.mode === 'face' && state.editing === idx;
+      var tap = function (e) { onFaceTap(f, e); };
+      f.overlay = new gm.Polygon({
+        map: map, paths: f.points, clickable: true,
+        strokeColor: editing ? '#FFFFFF' : f.colour, strokeWeight: editing ? 3 : 1.5, strokeOpacity: 0.9,
+        fillColor: f.colour, fillOpacity: editing ? 0.2 : 0.06
+      });
+      f.overlay.addListener('click', tap);
+      layers.faces.push(f.overlay);
+      if (!f.auto || editing) {
+        var c = S.centroidLL(f.points), pr = S.projection(c.lat, c.lng), A = f.azimuth * Math.PI / 180;
+        var tip = pr.toLL({ x: Math.sin(A) * 2.5, y: Math.cos(A) * 2.5 });
+        layers.faces.push(new gm.Polyline({
+          map: map, path: [c, tip], clickable: false, strokeColor: '#FFFFFF', strokeWeight: 2, zIndex: 5,
+          icons: [{ icon: { path: gm.SymbolPath.FORWARD_CLOSED_ARROW, scale: 3, strokeColor: '#FFFFFF', fillColor: '#FFFFFF', fillOpacity: 1 }, offset: '100%' }]
+        }));
+      }
+      (f.layout ? f.layout.panels : []).forEach(function (p) {
+        var poly = new gm.Polygon({
+          map: map, paths: p.corners, clickable: true, zIndex: 2,
+          strokeColor: '#0B0F1A', strokeWeight: 0.8, fillColor: f.colour, fillOpacity: 0.9
+        });
+        poly.addListener('click', tap);
+        f.panelPolys.push(poly);
+        layers.faces.push(poly);
+      });
+    });
+  }
+
+  /* Chosen panels solid, spare spaces faint. */
+  function applySelection() {
+    var list = panelList().list, n = state.n || list.length;
+    list.forEach(function (it, i) {
+      if (it.poly) it.poly.setOptions({ fillOpacity: i < n ? 0.9 : 0.15, strokeWeight: i < n ? 0.8 : 0.3 });
+    });
+  }
+
+  function onFaceTap(f, e) {
+    if (state.mode === 'drawing') { addPoint(fromEvent(e)); return; }
+    var i = state.faces.indexOf(f);
+    if (i >= 0) { state.editing = i; showFaceEditor(); setTimeout(function () { fitRoof(f); }, 280); }
+  }
+
   /* ------------------------------------------------------------------ manual tracing */
 
   function startTrace() {
-    state.source = 'manual';
+    if (!state.source) state.source = 'manual';
     state.mode = 'drawing';
     state.drawPts = [];
-    clearLayer('google');
     clearLayer('pick');
-    state.google = null;
     if (map.getZoom() < 19) map.setZoom(20);
     renderDrawSheet();
   }
+  var startTraceAnother = startTrace;
 
   function renderDrawSheet() {
     var n = state.drawPts.length;
@@ -590,73 +647,45 @@
     var pts = state.drawPts.slice();
     clearLayer('draw');
     state.drawPts = [];
-    var f = {
-      points: pts,
-      pitch: 35,
-      azimuth: Math.round(S.azimuthFromGutter(pts)),
-      colour: FACE_COLOURS[state.faces.length % FACE_COLOURS.length],
-      layout: null, overlay: null, arrow: null, panelPolys: []
-    };
+    var f = prepFace({ points: pts, pitch: 35, azimuth: Math.round(S.azimuthFromGutter(pts)), auto: false });
     state.faces.push(f);
     state.editing = state.faces.length - 1;
-    layoutAndDrawFace(f);
+    state.mode = 'face';
+    relayoutAll();
     showFaceEditor();
     setTimeout(fitRoof, 280);
-  }
-
-  function layoutAndDrawFace(f) {
-    f.layout = S.layoutFace(f, settings);
-    if (f.overlay) f.overlay.setMap(null);
-    if (f.arrow) f.arrow.setMap(null);
-    f.panelPolys.forEach(function (p) { p.setMap(null); });
-    f.panelPolys = [];
-    f.overlay = new gm.Polygon({
-      map: map, paths: f.points, strokeColor: f.colour, strokeWeight: 2, fillColor: f.colour, fillOpacity: 0.12, clickable: true
-    });
-    f.overlay.addListener('click', function (e) {
-      if (state.mode === 'drawing') { addPoint(fromEvent(e)); return; }
-      var i = state.faces.indexOf(f);
-      if (i >= 0) { state.editing = i; showFaceEditor(); }
-    });
-    var c = S.centroidLL(f.points), pr = S.projection(c.lat, c.lng), A = f.azimuth * Math.PI / 180;
-    var tip = pr.toLL({ x: Math.sin(A) * 2.5, y: Math.cos(A) * 2.5 });
-    f.arrow = new gm.Polyline({
-      map: map, path: [c, tip], clickable: false, strokeColor: '#FFFFFF', strokeWeight: 2,
-      icons: [{ icon: { path: gm.SymbolPath.FORWARD_CLOSED_ARROW, scale: 3, strokeColor: '#FFFFFF', fillColor: '#FFFFFF', fillOpacity: 1 }, offset: '100%' }]
-    });
-    f.layout.panels.forEach(function (p) {
-      f.panelPolys.push(new gm.Polygon({
-        map: map, paths: p.corners, clickable: false, strokeColor: '#0B0F1A', strokeWeight: 0.6, fillColor: f.colour, fillOpacity: 0.85
-      }));
-    });
-    layers.faces.push(f.overlay, f.arrow);
-    Array.prototype.push.apply(layers.faces, f.panelPolys);
   }
 
   function showFaceEditor() {
     var f = state.faces[state.editing];
     if (!f) return;
     state.mode = 'face';
-    var lat = f.points[0].lat;
-    var factor = S.orientationFactor(lat, f.pitch, f.azimuth, settings.systemLoss);
+    drawFaces();
+    applySelection();
+    var factor = faceFactor(f);
     var dirs = [['N', 0], ['NE', 45], ['E', 90], ['SE', 135], ['S', 180], ['SW', 225], ['W', 270], ['NW', 315]];
     var near = S.compassShort(f.azimuth);
     var pitchPresets = [['Flat', 0], ['Low', 25], ['Typical', 35], ['Steep', 45]];
     var lay = f.layout;
+    var emptyMsg = f.auto
+      ? 'No panels here: this face is too small for a group of ' + settings.minPanels + ', or a better face already uses the space.'
+      : 'No panels fit on this face with a ' + settings.setback + ' m edge gap. Trace it larger, or change panel size in settings.';
     sheet(
       '<div class="row"><span class="dot" style="background:' + f.colour + '"></span><h2 class="grow" style="margin:0">Roof face ' + (state.editing + 1) + '</h2></div>' +
+      '<p class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery and squared to the house.' : 'Traced by you.') + ' Highlighted in white on the map.</p>' +
       '<div class="stats">' +
-      '<div class="stat sun"><b>' + lay.count + '</b><span>panels fit' + (lay.orientation ? ' (' + lay.orientation + ')' : '') + '</span></div>' +
-      '<div class="stat"><b>' + fmt(lay.roofArea) + ' m²</b><span>roof area</span></div>' +
+      '<div class="stat sun"><b>' + lay.count + '</b><span>panels fit' + (lay.orientation && lay.count ? ' (' + lay.orientation + ')' : '') + '</span></div>' +
+      '<div class="stat"><b>' + fmt(lay.roofArea) + ' m²</b><span>' + (f.auto ? 'usable area' : 'roof area') + '</span></div>' +
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
+      (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
       '<h3>Faces towards (slopes down to)</h3>' +
       '<div class="chips">' + dirs.map(function (d) {
         return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
       }).join('') + '</div>' +
       '<div class="slider-head" style="margin-top:8px"><span class="muted small">Exact direction</span><b id="azVal">' + f.azimuth + '° ' + S.compassName(f.azimuth) + '</b></div>' +
       '<input type="range" id="az" min="0" max="359" step="1" value="' + f.azimuth + '">' +
-      '<p class="muted small">Worked out from the gutter edge you traced first. The white arrow on the map points downhill.</p>' +
+      '<p class="muted small">' + (f.auto ? 'Panels are laid in rows square to this direction.' : 'Worked out from the gutter edge you traced first.') + ' The white arrow on the map points downhill.</p>' +
       '<h3>Roof pitch</h3>' +
       '<div class="chips">' + pitchPresets.map(function (p) {
         return '<button class="chip' + (Math.abs(f.pitch - p[1]) < 0.5 ? ' on' : '') + '" data-pitch="' + p[1] + '">' + p[0] + ' ' + p[1] + '°</button>';
@@ -664,48 +693,47 @@
       '<div class="slider-head" style="margin-top:8px"><span class="muted small">Pitch</span><b id="pitchVal">' + f.pitch + '°</b></div>' +
       '<input type="range" id="pitch" min="0" max="60" step="1" value="' + f.pitch + '">' +
       '<p class="muted small">Most UK pitched roofs are 30–45°. Bungalows and extensions are often 15–25°.</p>' +
-      (lay.count === 0 ? '<div class="notice warn">No panels fit on this face with a ' + settings.setback + ' m edge gap. Trace it larger, or change panel size in settings.</div>' : '') +
       '<div class="row" style="margin-top:12px">' +
-      '<button class="btn grow" id="another">Trace another face</button>' +
+      '<button class="btn grow" id="another">Trace a face</button>' +
       '<button class="btn primary grow" id="results">See results</button>' +
       '</div>' +
-      '<button class="btn block danger" id="delFace">Delete this face</button>', { keepScroll: true });
+      '<button class="btn block danger" id="delFace">Remove this face</button>', { keepScroll: true });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-az]'), function (b) {
-      b.addEventListener('click', function () { f.azimuth = +b.getAttribute('data-az'); refreshFace(f); });
+      b.addEventListener('click', function () { f.azimuth = +b.getAttribute('data-az'); refreshFace(); });
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
-      b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(f); });
+      b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });
     });
-    on('az', 'change', function () { f.azimuth = +$('az').value; refreshFace(f); });
+    on('az', 'change', function () { f.azimuth = +$('az').value; refreshFace(); });
     on('az', 'input', function () { $('azVal').textContent = $('az').value + '° ' + S.compassName(+$('az').value); });
-    on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(f); });
+    on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
-    on('another', 'click', startTraceAnother);
-    on('results', 'click', function () {
-      state.n = recommendedN(); state.mode = 'results';
-      showResults({ collapse: true }); setTimeout(fitRoof, 280); fetchPvgisForCurrent();
-    });
+    on('another', 'click', startTrace);
+    on('results', 'click', backToResults);
     on('delFace', 'click', function () {
-      if (f.overlay) f.overlay.setMap(null);
-      if (f.arrow) f.arrow.setMap(null);
-      f.panelPolys.forEach(function (p) { p.setMap(null); });
       state.faces.splice(state.editing, 1);
       state.editing = -1;
-      if (state.faces.length) { state.n = recommendedN(); state.mode = 'results'; showResults(); }
-      else startTrace();
+      state.mode = 'results';
+      relayoutAll();
+      if (state.faces.length) backToResults();
+      else { clearLayer('faces'); startTrace(); }
     });
   }
 
-  function refreshFace(f) {
-    layoutAndDrawFace(f);
-    showFaceEditor();
+  function backToResults() {
+    state.editing = -1;
+    state.mode = 'results';
+    drawFaces();
+    state.n = recommendedN();
+    showResults({ collapse: true });
+    setTimeout(fitRoof, 280);
+    fetchPvgisForCurrent();
   }
 
-  function startTraceAnother() {
-    state.mode = 'drawing';
-    state.drawPts = [];
-    renderDrawSheet();
+  function refreshFace() {
+    relayoutAll();
+    showFaceEditor();
   }
 
   /* ------------------------------------------------------------------ PVGIS (EU Joint Research Centre) */
@@ -741,7 +769,9 @@
   }
 
   function fetchPvgisForCurrent() {
-    facesForModel().forEach(function (f) { fetchPvgis(f.lat, f.lng, f.pitch, f.azimuth); });
+    facesForModel().forEach(function (f) {
+      if (f.face.layout && f.face.layout.count) fetchPvgis(f.lat, f.lng, f.pitch, f.azimuth);
+    });
   }
 
   /* ------------------------------------------------------------------ results model */
@@ -753,65 +783,47 @@
     return yieldCache[k];
   }
 
-  /* One entry per roof face, whatever the source, with what is needed for yields. */
+  /* One entry per roof face, with what is needed for yields. */
   function facesForModel() {
-    if (state.source === 'google' && state.google) {
-      var m = state.google, c = m.center || state.pick;
-      return m.segments.map(function (s) {
-        var at = s.center || c;
-        return { key: 'g' + s.index, index: s.index, lat: at.lat, lng: at.lng, pitch: s.pitch, azimuth: s.azimuth,
-          colour: FACE_COLOURS[s.index % FACE_COLOURS.length], area: s.area };
-      }).filter(function (f) {
-        return m.panels.some(function (p) { return p.segmentIndex === f.index; });
-      });
-    }
     return state.faces.map(function (f, i) {
       var c = S.centroidLL(f.points);
-      return { key: 'm' + i, index: i, lat: c.lat, lng: c.lng, pitch: f.pitch, azimuth: f.azimuth, colour: f.colour,
+      return { key: 'f' + i, index: i, lat: c.lat, lng: c.lng, pitch: f.pitch, azimuth: f.azimuth, colour: f.colour,
         area: f.layout ? f.layout.roofArea : 0, face: f };
     });
   }
 
-  /* Every candidate panel, best first, with its 12-month AC output under each method. */
+  /*
+   * Every panel, best first, with its 12-month AC output under each method.
+   * Faces with at least 75% of the ideal sun come first ("good" faces); the recommended
+   * size is chosen from those only, so north faces are not recommended by default.
+   */
   function panelList() {
     var W = settings.panelWatts / 1000, loss = 1 - settings.systemLoss / 100;
-    var faces = facesForModel(), byIndex = {};
+    var faces = facesForModel();
     faces.forEach(function (f) {
       f.builtIn = builtInYield(f.lat, f.pitch, f.azimuth);
       var pv = state.pvgis[pvgisKey(f.lat, f.lng, f.pitch, f.azimuth)];
       f.pvgis = pv && !pv.error ? pv : null;
-      f.pvgisFailed = !!(pv && pv.error);
       f.shape = f.builtIn.monthly.map(function (x) { return f.builtIn.annual > 0 ? x / f.builtIn.annual : 1 / 12; });
       f.factor = f.builtIn.annual / S.bestOrientation(f.lat, settings.systemLoss).annual;
-      byIndex[f.index] = f;
+      f.googleAc = f.face.googleDcPerKwp ? f.face.googleDcPerKwp * loss : null;
+      f.good = f.factor >= 0.75;
+      f.specific = f.googleAc || (f.pvgis ? f.pvgis.annual : f.builtIn.annual);
     });
+    var ranked = faces.slice().sort(function (a, b) { return (b.good - a.good) || (b.specific - a.specific); });
     var list = [];
-    if (state.source === 'google' && state.google) {
-      var m = state.google, scale = settings.panelWatts / m.panelWatts;
-      m.panels.forEach(function (p, i) {
-        var f = byIndex[p.segmentIndex];
-        if (!f) return;
-        var ac = p.dcKwh * scale * loss;
+    ranked.forEach(function (f) {
+      (f.face.layout ? f.face.layout.panels : []).forEach(function (p, i) {
         list.push({
-          face: f, poly: layers.google[i],
-          google: f.shape.map(function (s) { return s * ac; }),
+          face: f, poly: f.face.panelPolys[i],
+          google: f.googleAc ? f.shape.map(function (s) { return s * f.googleAc * W; }) : null,
           builtIn: f.builtIn.monthly.map(function (x) { return x * W; }),
           pvgis: f.pvgis ? f.pvgis.monthly.map(function (x) { return x * W; }) : null
         });
       });
-    } else {
-      var ranked = faces.slice().sort(function (a, b) { return b.builtIn.annual - a.builtIn.annual; });
-      ranked.forEach(function (f) {
-        f.face.layout.panels.forEach(function (p, i) {
-          list.push({
-            face: f, poly: f.face.panelPolys[i], google: null,
-            builtIn: f.builtIn.monthly.map(function (x) { return x * W; }),
-            pvgis: f.pvgis ? f.pvgis.monthly.map(function (x) { return x * W; }) : null
-          });
-        });
-      });
-    }
-    return { faces: faces, list: list };
+    });
+    var good = list.filter(function (it) { return it.face.good; }).length;
+    return { faces: faces, list: list, good: good };
   }
 
   function primaryMonthly(item) {
@@ -820,12 +832,14 @@
     return item.builtIn;
   }
 
-  function recommendedN() {
-    var pl = panelList();
+  function recommendedFrom(pl) {
     if (!pl.list.length) return 0;
-    var r = S.bestSize(pl.list.map(primaryMonthly), settings.panelWatts, settings);
-    return r.best ? r.best.n : pl.list.length;
+    var pool = pl.good ? pl.list.slice(0, pl.good) : pl.list;
+    var r = S.bestSize(pool.map(primaryMonthly), settings.panelWatts, settings);
+    return r.best ? r.best.n : pool.length;
   }
+
+  function recommendedN() { return recommendedFrom(panelList()); }
 
   function addMonthly(acc, m) { for (var i = 0; i < 12; i++) acc[i] += m[i]; }
 
@@ -848,20 +862,21 @@
     // Highlight the chosen panels on the map
     list.forEach(function (it, i) {
       if (!it.poly) return;
-      it.poly.setOptions({ fillOpacity: i < n ? 0.9 : 0.15, strokeWeight: i < n ? 0.6 : 0.3 });
+      it.poly.setOptions({ fillOpacity: i < n ? 0.9 : 0.15, strokeWeight: i < n ? 0.8 : 0.3 });
     });
 
     var gen = new Array(12).fill(0), genB = new Array(12).fill(0), genP = new Array(12).fill(0), genG = new Array(12).fill(0);
-    var pvAll = true;
+    var pvAll = true, gAll = true;
     chosen.forEach(function (it) {
       addMonthly(gen, primaryMonthly(it));
       addMonthly(genB, it.builtIn);
-      if (it.google) addMonthly(genG, it.google);
+      if (it.google) addMonthly(genG, it.google); else gAll = false;
       if (it.pvgis) addMonthly(genP, it.pvgis); else pvAll = false;
     });
     var kwp = n * settings.panelWatts / 1000;
     var fin = S.finance(gen, kwp, settings);
     var best = S.bestSize(list.map(primaryMonthly), settings.panelWatts, settings);
+    var recommended = recommendedFrom(pl);
     var co2Factor = state.google && state.google.carbonKgPerMwh ? state.google.carbonKgPerMwh / 1000 : settings.co2PerKwh;
 
     // Per-face summary for the chosen panels
@@ -873,7 +888,7 @@
     }).filter(function (r) { return r.total > 0; })
       .sort(function (a, b) { return b.factor - a.factor; });
 
-    var method = state.source === 'google' ? 'Google Solar API' : (pvAll ? 'PVGIS (EU)' : 'built-in sun model');
+    var method = gAll ? 'Google Solar API' : (pvAll ? 'PVGIS (EU)' : 'built-in sun model');
     var pvPending = Object.keys(state.pvgisBusy).length > 0;
     var maxN = list.length;
 
@@ -887,11 +902,10 @@
       '<button class="btn block ghost" id="viewRoof">See the layout on the roof</button>' +
       '<div class="slider-head" style="margin-top:10px"><span class="muted small">Number of panels (max ' + maxN + ')</span><b id="nVal">' + n + '</b></div>' +
       '<input type="range" id="nSlider" min="1" max="' + maxN + '" step="1" value="' + n + '">' +
-      suggestionChips(best, maxN, n) +
+      suggestionChips(recommended, best.quickest ? best.quickest.n : 0, maxN, n) +
 
-      '<p class="muted small">' + (state.source === 'google'
-        ? 'On the map: bright yellow panels produce the most, orange the least. Faint ones are spare spaces not counted.'
-        : 'On the map: each roof face has its own colour. Faint panels are spare spaces not counted.') + '</p>' +
+      '<p class="muted small">On the map, panel colour shows sun: yellow best, orange weaker. Faint panels are spare spaces not counted. Tap a roof face to change or remove it.' +
+      (pl.good < list.length ? ' North-facing and other weak faces are left out of the recommended size.' : '') + '</p>' +
       '<h3>Roof faces</h3><div class="card">' +
       faceRows.map(function (r) {
         var pct = Math.round(r.factor * 100);
@@ -919,7 +933,7 @@
       money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. <span class="a" id="editAssump">Change</span></p>' +
 
       '<h3>Three estimates, kWh a year</h3><div class="card">' +
-      (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', fmt(S.sum(genG))) : '') +
+      (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for traced faces</span>') : '') +
       line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">offline</span>')) +
       line('Built-in sun model<div class="muted small">hourly sun path, no shading</div>', fmt(S.sum(genB))) +
       '</div>' +
@@ -927,7 +941,7 @@
       (state.google ? ' Google imagery: ' + esc(state.google.imageryQuality || '') + (state.google.imageryDate ? ', ' + state.google.imageryDate : '') + '.' : '') + '</p>' +
 
       '<div class="row" style="margin-top:12px">' +
-      (state.source === 'manual' ? '<button class="btn grow" id="another">Trace another face</button>' : '<button class="btn grow" id="toManual">Trace it myself</button>') +
+      '<button class="btn grow" id="another">Trace a face</button>' +
       '<button class="btn primary grow" id="newSearch">New search</button>' +
       '</div>' +
       '<p class="muted small" style="margin-top:12px">An estimate to compare roofs, not a quote. An MCS-certified installer survey confirms the roof, wiring and any planning limits.</p>';
@@ -942,19 +956,18 @@
     on('editAssump', 'click', showSettings);
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
     on('another', 'click', startTraceAnother);
-    on('toManual', 'click', startTrace);
     on('newSearch', 'click', newSearch);
   }
 
-  function suggestionChips(best, maxN, n) {
+  function suggestionChips(recommended, quickest, maxN, n) {
     var chips = [], seen = {};
     function add(count, label) {
       if (!count || seen[count]) return;
       seen[count] = true;
       chips.push('<button class="chip' + (count === n ? ' on' : '') + '" data-n="' + count + '">' + label + ': ' + count + '</button>');
     }
-    if (best.best) add(best.best.n, best.best.n === maxN ? 'Best 25-year return (whole roof)' : 'Best 25-year return');
-    if (best.quickest) add(best.quickest.n, 'Quickest payback');
+    add(recommended, 'Recommended');
+    add(quickest, 'Quickest payback');
     add(maxN, 'Fill the roof');
     return '<div class="chips">' + chips.join('') + '</div>';
   }
@@ -1003,7 +1016,9 @@
       ['panelWatts', 'Panel power (W)', 5],
       ['panelLength', 'Panel length (m)', 0.001],
       ['panelWidth', 'Panel width (m)', 0.001],
-      ['setback', 'Gap from roof edges (m)', 0.05]
+      ['setback', 'Gap from roof edges (m)', 0.05],
+      ['minPanels', 'Smallest group on a Google roof face', 1],
+      ['tidy', 'Layout style', 'tidy']
     ]],
     ['Costs', [
       ['fixedCost', 'Fixed cost: scaffold, inverter, labour (£)', 50],
@@ -1025,7 +1040,11 @@
     FIELDS.forEach(function (g) {
       html += '<h3>' + g[0] + '</h3><div class="grid2">';
       g[1].forEach(function (f) {
-        if (f[2] === 'select') {
+        if (f[2] === 'tidy') {
+          html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' +
+            '<option value="1"' + (settings.tidy ? ' selected' : '') + '>Tidy blocks</option>' +
+            '<option value="0"' + (!settings.tidy ? ' selected' : '') + '>Most panels</option></select></label>';
+        } else if (f[2] === 'select') {
           var opts = [[0.35, 'Rarely'], [0.5, 'Sometimes'], [0.65, 'Mostly']];
           html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' + opts.map(function (o) {
             return '<option value="' + o[0] + '"' + (Math.abs(settings[f[0]] - o[0]) < 0.01 ? ' selected' : '') + '>' + o[1] + '</option>';
@@ -1073,7 +1092,7 @@
     $('overlay').hidden = true;
     if (!changed) return;
     yieldCache = {};
-    if (state.source === 'manual') state.faces.forEach(layoutAndDrawFace);
+    if (state.faces.length) relayoutAll();
     if (state.mode === 'results') { state.n = recommendedN(); showResults(); fetchPvgisForCurrent(); }
     else if (state.mode === 'face') showFaceEditor();
   }

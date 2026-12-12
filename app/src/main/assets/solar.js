@@ -43,7 +43,9 @@
     degradation: 0.5,       // % a year panel output loss
     inverterReplace: 1000,  // GBP, replaced in year 12
     years: 25,
-    co2PerKwh: 0.18         // kg CO2 per kWh of grid electricity displaced (approximate)
+    co2PerKwh: 0.18,        // kg CO2 per kWh of grid electricity displaced (approximate)
+    minPanels: 4,           // smallest group worth fitting on a Google roof face
+    tidy: 1                 // 1 = tidy rectangular blocks, 0 = squeeze in the most panels
   };
 
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
@@ -176,31 +178,68 @@
       minV = Math.min(minV, p.y); maxV = Math.max(maxV, p.y);
     });
 
+    /* Optional usable areas (Google's measured panel spots, slightly enlarged): every
+       sample point of a panel must fall inside one of them. Keeps panels off chimneys,
+       dormers and roof edges that Google excluded, while the grid itself stays neat. */
+    var regions = (face.regions || []).map(function (q) {
+      return q.map(pr.toXY).map(function (p) {
+        var u = p.x * cosA - p.y * sinA, vPlan = -p.x * sinA - p.y * cosA;
+        return { x: u, y: vPlan / cosP };
+      });
+    });
+    if (regions.length) s = 0;
+    function inRegions(u0, v0, u1, v1) {
+      if (!regions.length) return true;
+      var um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
+      var pts = [[u0, v0], [um, v0], [u1, v0], [u0, vm], [um, vm], [u1, vm], [u0, v1], [um, v1], [u1, v1]];
+      for (var i = 0; i < pts.length; i++) {
+        var ok = false;
+        for (var k = 0; k < regions.length && !ok; k++) ok = pointInPoly(pts[i][0], pts[i][1], regions[k]);
+        if (!ok) return false;
+      }
+      return true;
+    }
+
+    /* One grid per face, like a real installation: every row shares the same columns, so
+       panels line up both ways. All grid offsets are tried; the layout with most panels wins,
+       and among equal counts the one best centred on the face. */
+    var cu = 0, cv = 0;
+    uv.forEach(function (p) { cu += p.x; cv += p.y; });
+    cu /= uv.length; cv /= uv.length;
     var STEPS = 8;
     function tryOrientation(w, h) {
-      var best = [];
+      var best = null;
       for (var ov = 0; ov < STEPS; ov++) {
-        var rects = [];
-        for (var v = minV + s + ov * (h + g) / STEPS; v + h + s <= maxV + 1e-9; v += h + g) {
-          var bestRow = [];
-          for (var ou = 0; ou < STEPS; ou++) {
-            var row = [];
+        for (var ou = 0; ou < STEPS; ou++) {
+          var rects = [], bu0 = Infinity, bu1 = -Infinity, bv0 = Infinity, bv1 = -Infinity;
+          for (var v = minV + s + ov * (h + g) / STEPS; v + h + s <= maxV + 1e-9; v += h + g) {
             for (var u = minU + s + ou * (w + g) / STEPS; u + w + s <= maxU + 1e-9; u += w + g) {
-              if (rectInPoly(u - s, v - s, u + w + s, v + h + s, uv)) row.push([u, v, u + w, v + h]);
+              if (rectInPoly(u - s, v - s, u + w + s, v + h + s, uv) && inRegions(u, v, u + w, v + h)) {
+                rects.push([u, v, u + w, v + h]);
+                bu0 = Math.min(bu0, u); bu1 = Math.max(bu1, u + w); bv0 = Math.min(bv0, v); bv1 = Math.max(bv1, v + h);
+              }
             }
-            if (row.length > bestRow.length) bestRow = row;
           }
-          rects = rects.concat(bestRow);
+          if (!rects.length) continue;
+          var off = Math.abs((bu0 + bu1) / 2 - cu) + Math.abs((bv0 + bv1) / 2 - cv);
+          if (!best || rects.length > best.rects.length || (rects.length === best.rects.length && off < best.off - 1e-6)) {
+            best = { rects: rects, off: off };
+          }
         }
-        if (rects.length > best.length) best = rects;
       }
-      return best;
+      return best ? best.rects : [];
     }
 
     var portrait = tryOrientation(W, L);
     var landscape = tryOrientation(L, W);
-    var use = landscape.length > portrait.length ? landscape : portrait;
+    // Portrait is the norm on UK roofs; landscape only when it fits clearly more.
+    var use = landscape.length > Math.max(portrait.length * 1.15, portrait.length + 1) ? landscape : portrait;
+    if (opts.tidy !== false && opts.tidy !== 0 && use.length) {
+      var uw = use === landscape ? L : W, vh = use === landscape ? W : L;
+      use = tidyBlock(use, uw + g, vh + g, face.auto ? 0 : 0.7);
+    }
     var orientation = use === landscape ? 'landscape' : 'portrait';
+    if (use.length && use !== landscape && use !== portrait) orientation = landscape.indexOf(use[0]) >= 0 ? 'landscape' : 'portrait';
     if (!use.length) orientation = null;
 
     function back(u, v) {
@@ -214,6 +253,41 @@
       };
     });
     return { panels: panels, count: panels.length, orientation: orientation, planArea: planArea, roofArea: planArea / cosP };
+  }
+
+  /*
+   * Makes a face's panels look like a real installation: the largest full rectangle of
+   * panels if it keeps at least minShare of them (Google faces always use the rectangle,
+   * as their outlines are irregular); otherwise the stepped layout without stubby part-rows
+   * (rows under 40% of the longest row), which suits traced hip ends.
+   */
+  function tidyBlock(rects, du, dv, minShare) {
+    if (minShare == null) minShare = 0.7;
+    var u0 = Infinity, v0 = Infinity;
+    rects.forEach(function (r) { u0 = Math.min(u0, r[0]); v0 = Math.min(v0, r[1]); });
+    var cells = {}, R = 0, C = 0;
+    rects.forEach(function (r) {
+      var i = Math.round((r[1] - v0) / dv), j = Math.round((r[0] - u0) / du);
+      cells[i + ',' + j] = r; R = Math.max(R, i + 1); C = Math.max(C, j + 1);
+    });
+    var best = null;
+    for (var i0 = 0; i0 < R; i0++) for (var i1 = i0; i1 < R; i1++) {
+      for (var j0 = 0; j0 < C; j0++) for (var j1 = j0; j1 < C; j1++) {
+        var area = (i1 - i0 + 1) * (j1 - j0 + 1);
+        if (best && area <= best.area) continue;
+        var full = true;
+        for (var i = i0; i <= i1 && full; i++) for (var j = j0; j <= j1 && full; j++) if (!cells[i + ',' + j]) full = false;
+        if (full) best = { area: area, i0: i0, i1: i1, j0: j0, j1: j1 };
+      }
+    }
+    if (best && best.area >= minShare * rects.length) {
+      var out = [];
+      for (var a = best.i0; a <= best.i1; a++) for (var b = best.j0; b <= best.j1; b++) out.push(cells[a + ',' + b]);
+      return out;
+    }
+    var rows = {}, longest = 0;
+    rects.forEach(function (r) { var k = Math.round((r[1] - v0) / dv); rows[k] = (rows[k] || 0) + 1; longest = Math.max(longest, rows[k]); });
+    return rects.filter(function (r) { return rows[Math.round((r[1] - v0) / dv)] >= 0.4 * longest; });
   }
 
   /* Corners of a panel drawn from its centre (used for Google Solar API panels). */
@@ -363,6 +437,125 @@
     return panelCorners(panel.center, seg.azimuth, seg.pitch, along, across);
   }
 
+  function convexHull(pts) {
+    var p = pts.slice().sort(function (a, b) { return a.x - b.x || a.y - b.y; });
+    if (p.length < 3) return p;
+    function turn(o, a, b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); }
+    var lower = [], upper = [], i;
+    for (i = 0; i < p.length; i++) {
+      while (lower.length >= 2 && turn(lower[lower.length - 2], lower[lower.length - 1], p[i]) <= 0) lower.pop();
+      lower.push(p[i]);
+    }
+    for (i = p.length - 1; i >= 0; i--) {
+      while (upper.length >= 2 && turn(upper[upper.length - 2], upper[upper.length - 1], p[i]) <= 0) upper.pop();
+      upper.push(p[i]);
+    }
+    upper.pop(); lower.pop();
+    return lower.concat(upper);
+  }
+
+  /*
+   * Turns a Google buildingInsights model into roof faces for the layout engine.
+   * Each face keeps Google's pitch and measured yield, uses the spots where Google found
+   * room for panels as its usable area, and has its direction squared to the house: roof
+   * faces of one building are normally 90 degrees apart, so directions within 15 degrees
+   * of the building's main axes are snapped to them.
+   */
+  function googleFaces(model, opts) {
+    opts = opts || {};
+    var tol = opts.regionTolerance != null ? opts.regionTolerance : 0.15;
+    var bySeg = {};
+    model.panels.forEach(function (p) { (bySeg[p.segmentIndex] = bySeg[p.segmentIndex] || []).push(p); });
+
+    // Main axes of the building from all faces, weighted by roof area (angles taken modulo 90)
+    var sx = 0, sy = 0;
+    model.segments.forEach(function (sg) {
+      if (!bySeg[sg.index] || sg.pitch < 5) return;
+      var a = 4 * sg.azimuth * D2R, w = sg.area || 1;
+      sx += w * Math.cos(a); sy += w * Math.sin(a);
+    });
+    var axis = (sx || sy) ? normAz(Math.atan2(sy, sx) / D2R / 4) : null;
+
+    var c0 = model.center || model.panels[0].center;
+    var pr = projection(c0.lat, c0.lng);
+    var faces = [];
+    model.segments.forEach(function (sg) {
+      var ps = bySeg[sg.index];
+      if (!ps || !ps.length) return;
+      var az = sg.azimuth;
+      if (axis !== null && sg.pitch >= 5) {
+        var k = Math.round((az - axis) / 90), snapped = normAz(axis + k * 90);
+        var diff = Math.abs(((az - snapped + 540) % 360) - 180);
+        if (diff <= 15) az = snapped;
+      }
+      var portraitAlong = model.panelHeight, portraitAcross = model.panelWidth;
+      var regions = ps.map(function (p) {
+        var portrait = p.orientation !== 'LANDSCAPE';
+        var along = (portrait ? portraitAlong : portraitAcross) + 2 * tol;
+        var across = (portrait ? portraitAcross : portraitAlong) + 2 * tol;
+        return panelCorners(p.center, sg.azimuth, sg.pitch, along, across);
+      });
+      var hull = convexHull([].concat.apply([], regions.map(function (q) { return q.map(pr.toXY); }))).map(pr.toLL);
+      var dc = 0;
+      ps.forEach(function (p) { dc += p.dcKwh; });
+      faces.push({
+        auto: true,
+        segmentIndex: sg.index,
+        points: hull,
+        regions: regions,
+        pitch: Math.round(sg.pitch),
+        azimuth: Math.round(az),
+        googlePanels: ps.length,
+        googleDcPerKwp: dc / (ps.length * model.panelWatts / 1000)
+      });
+    });
+    return faces;
+  }
+
+  /* Separating-axis test: do two convex quads (x/y metres) overlap by more than 2 cm? */
+  function quadsOverlap(a, b) {
+    var polys = [a, b];
+    for (var p = 0; p < 2; p++) {
+      var q = polys[p];
+      for (var i = 0; i < q.length; i++) {
+        var j = (i + 1) % q.length;
+        var nx = q[j].y - q[i].y, ny = q[i].x - q[j].x;
+        var len = Math.sqrt(nx * nx + ny * ny) || 1;
+        nx /= len; ny /= len;
+        var aMin = Infinity, aMax = -Infinity, bMin = Infinity, bMax = -Infinity, k, d;
+        for (k = 0; k < a.length; k++) { d = a[k].x * nx + a[k].y * ny; aMin = Math.min(aMin, d); aMax = Math.max(aMax, d); }
+        for (k = 0; k < b.length; k++) { d = b[k].x * nx + b[k].y * ny; bMin = Math.min(bMin, d); bMax = Math.max(bMax, d); }
+        if (aMax - bMin < 0.02 || bMax - aMin < 0.02) return false;
+      }
+    }
+    return true;
+  }
+
+  /*
+   * faces: already laid out, best first. Panels that overlap a panel on a better face are
+   * dropped, then Google faces left with fewer than minPanels panels are cleared.
+   */
+  function removeOverlaps(faces, minPanels) {
+    var all = [];
+    faces.forEach(function (f) { if (f.layout) all = all.concat(f.layout.panels); });
+    if (!all.length) return;
+    var c = centroidLL(all.map(function (p) { return p.center; })), pr = projection(c.lat, c.lng);
+    var kept = [];
+    faces.forEach(function (f) {
+      if (!f.layout) return;
+      var mine = [];
+      f.layout.panels.forEach(function (p) {
+        var q = p.corners.map(pr.toXY);
+        for (var i = 0; i < kept.length; i++) if (quadsOverlap(q, kept[i])) return;
+        mine.push({ p: p, q: q });
+      });
+      if (f.auto && mine.length < (minPanels || 1)) mine = [];
+      f.layout.panels = mine.map(function (m) { return m.p; });
+      f.layout.count = mine.length;
+      mine.forEach(function (m) { kept.push(m.q); });
+    });
+  }
+
   /* ------------------------------------------------------------------ money */
 
   /*
@@ -469,6 +662,11 @@
     monthlyShape: monthlyShape,
     parseBuildingInsights: parseBuildingInsights,
     googlePanelOutline: googlePanelOutline,
+    googleFaces: googleFaces,
+    convexHull: convexHull,
+    quadsOverlap: quadsOverlap,
+    removeOverlaps: removeOverlaps,
+    tidyBlock: tidyBlock,
     finance: finance,
     bestSize: bestSize,
     sum: sum

@@ -5,6 +5,7 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 - **Search** an address or postcode, or tap a house on the satellite map.
 - **Analyse with Google satellite data**: the Google Solar API measures each roof face (pitch, direction, shading from 3D imagery) and places panels.
 - **Trace the roof myself**: works on any house, even where Google has no data. Tap the two gutter corners first, then the rest of the roof face; the app works out which way the face points from the gutter edge. Set the pitch, and the app fits real panels on the face.
+- **Edit the roof**: tap any roof face to change its direction or pitch, or remove it (for example a neighbour's half of a semi, or a face you don't want panels on).
 - **Results**: panels and kWp, kWh a year, each face's share of the ideal sun, month-by-month output, system cost, year-one saving, payback, 25-year gain and CO₂ avoided. A slider changes the number of panels, with buttons for the best 25-year return and the quickest payback.
 
 ## Installing on your phone
@@ -30,7 +31,9 @@ All calculations are in `app/src/main/assets/solar.js`, with tests in `tests/sol
 | Step | Method |
 |---|---|
 | Panel layout (traced roofs) | The traced outline is turned into the roof's own plane (stretched by 1/cos(pitch)), panels are tried in portrait and landscape with a gap from the roof edges, and each row is shifted sideways on its own to fit hips and odd shapes. The layout with most panels wins. |
-| Panel layout (Google) | Google's own panel positions, best first. |
+| Panel layout (Google) | Google's roof faces give the pitch, direction, measured yield and the usable area (where Google found room). Each face is squared to the house, then filled with the same aligned grid as traced roofs. Where faces meet, the sunnier face keeps the space. Faces that can't take a block of at least 4 panels are left empty. |
+| Tidy blocks | Like a real installation: each Google face becomes its largest clean rectangle. A traced face does too if that keeps at least 70% of its panels; otherwise it keeps stepped rows without stubby part-rows. Switch to "Most panels" in Settings to squeeze in more. |
+| Recommended size | The best 25-year return using only faces with at least 75% of the ideal sun, so north faces are left out unless you choose "Fill the roof". |
 | Orientation and pitch performance | An hourly sun-path model of a typical year with UK monthly cloudiness and the Hay-Davies sky model. It gives about 958 kWh/kWp a year for a south roof at 35° near Oxford. East or west gets about 83% of that, north about 58%, and flat about 86%. |
 | Three yield estimates | Google Solar API (includes shading), PVGIS from the EU Joint Research Centre (satellite weather data, free), and the built-in model. Money figures use Google when available, otherwise PVGIS, otherwise the built-in model. |
 | Self-use and export | Monthly household demand (2,700 kWh/yr by default, higher in winter). Daytime use is met first, an optional battery shifts the surplus to the evening, and the rest is exported. |
