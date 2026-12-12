@@ -267,3 +267,20 @@ test('tidy mode turns each face into a clean rectangular block', () => {
   const most = layoutAll(S.googleFaces(messyBuilding(), {}), { panelLength: 1.762, panelWidth: 1.134, gap: 0.02, minPanels: 4, tidy: 0 });
   assert.ok(most[0].layout.count >= south.layout.count);
 });
+
+test('"only my house" outline keeps panels on one half of a semi', () => {
+  const pts = face(180, 12, 5);                      // 12 m wide face shared by two houses
+  const full = S.layoutFace({ points: pts, pitch: 35, azimuth: 180 }, { tidy: 0 });
+  // the face spans x -12..0 m, y 0..5 m; my half is the eastern 6 m, drawn a bit beyond the eaves
+  const pr = S.projection(LAT, LNG);
+  const half = [pr.toLL({ x: -6, y: -1 }), pr.toLL({ x: 0.5, y: -1 }), pr.toLL({ x: 0.5, y: 6 }), pr.toLL({ x: -6, y: 6 })];
+  const mine = S.layoutFace({ points: pts, pitch: 35, azimuth: 180 }, { tidy: 0, clip: half });
+  assert.ok(mine.count > 0 && mine.count <= full.count / 2 + 1, `${mine.count} vs ${full.count}`);
+  for (const p of mine.panels) for (const c of p.corners) assert.ok(pr.toXY(c).x >= -6.001);
+});
+
+test('shifting a point moves it the right distance', () => {
+  const p = S.shiftLL({ lat: LAT, lng: LNG }, 3, -4);
+  const q = S.projection(LAT, LNG).toXY(p);
+  assert.ok(Math.abs(q.x - 3) < 0.01 && Math.abs(q.y + 4) < 0.01);
+});

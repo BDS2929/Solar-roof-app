@@ -75,9 +75,12 @@
     drawPts: [],
     n: 0,                 // panels selected
     pvgis: {},            // key -> {annual, monthly} per kWp, or {error}
-    pvgisBusy: {}
+    pvgisBusy: {},
+    shift: { e: 0, n: 0 }, // metres Google's outlines are moved to sit on the photo
+    clip: null,           // outline of the user's own roof, or null
+    drawTarget: 'face'    // what the corner taps are for: 'face' or 'clip'
   };
-  var layers = { pick: [], draw: [], google: [], faces: [] };
+  var layers = { pick: [], draw: [], google: [], faces: [], clip: [] };
 
   function loadSettings() {
     var s = Object.assign({}, S.DEFAULTS);
@@ -127,7 +130,7 @@
   });
   function updateGrab() {
     var collapsed = $('sheet').classList.contains('collapsed');
-    var roofView = state.mode === 'results' || state.mode === 'face';
+    var roofView = state.mode === 'results' || state.mode === 'face' || state.mode === 'align';
     $('grab').setAttribute('data-label', !roofView ? '' : (collapsed ? 'Show details ▲' : 'Show the roof ▼'));
   }
   function collapseSheet() { $('sheet').classList.add('collapsed'); updateGrab(); }
@@ -393,6 +396,7 @@
   function onMapTap(p) {
     if (state.mode === 'drawing') { addPoint(p); return; }
     if (state.mode === 'loading') return;
+    if (state.mode === 'align') { toast('Use the arrows to move the outlines'); return; }
     if (state.mode === 'face' || state.mode === 'results') {
       toast('Tap a roof face to change or remove it. To check another house, tap New search.');
       return;
@@ -419,8 +423,9 @@
   }
 
   function resetAnalysis() {
-    clearLayer('pick'); clearLayer('draw'); clearLayer('faces');
+    clearLayer('pick'); clearLayer('draw'); clearLayer('faces'); clearLayer('clip');
     state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0;
+    state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face';
   }
 
   /* ------------------------------------------------------------------ Google Solar API */
@@ -446,12 +451,14 @@
         state.source = 'google';
         clearLayer('pick');
         state.faces = S.googleFaces(model, settings).map(prepFace);
+        var usedSaved = applySavedShift(model.center || state.pick);
         relayoutAll();
         lookUpMaxZoom(model.center || state.pick);
         state.n = recommendedN();
         showResults({ collapse: true });
         setTimeout(fitRoof, 280);
-        toast('Faint panels are spare spaces. Tap a roof face to change or remove it.', 6000);
+        toast(usedSaved ? 'Lined up with the photo using your last adjustment nearby.'
+          : 'If the outlines sit off the roof, use "Line up with the photo".', 6000);
         fetchPvgisForCurrent();
         return;
       }
@@ -486,7 +493,9 @@
   function fitRoof(onlyFace) {
     if (!map) return;
     var pts = [];
-    (onlyFace ? [onlyFace] : state.faces).forEach(function (f) { pts = pts.concat(f.points); });
+    if (onlyFace) pts = onlyFace.points.slice();
+    else if (state.clip && state.mode !== 'align') pts = state.clip.slice();
+    else state.faces.forEach(function (f) { pts = pts.concat(f.points); });
     if (!pts.length) return;
     var b = new gm.LatLngBounds();
     pts.forEach(function (p) { b.extend(p); });
@@ -526,7 +535,8 @@
   }
 
   function relayoutAll() {
-    state.faces.forEach(function (f) { f.layout = S.layoutFace(f, settings); });
+    var opts = Object.assign({}, settings, { clip: state.clip });
+    state.faces.forEach(function (f) { f.layout = S.layoutFace(f, opts); });
     var order = state.faces.slice().sort(function (a, b) { return faceScore(b) - faceScore(a); });
     S.removeOverlaps(order, settings.minPanels);
     drawFaces();
@@ -566,6 +576,110 @@
     });
   }
 
+  /* ------------------------------------------------------------------ lining up with the photo */
+
+  /* Google's roof data is a true top-down view; the satellite photo is slightly angled, so
+     roofs in it can sit a metre or two away. These move Google's outlines onto the photo. */
+  function moveAutoFaces(dE, dN) {
+    state.faces.forEach(function (f) {
+      if (!f.auto) return;
+      f.points = f.points.map(function (p) { return S.shiftLL(p, dE, dN); });
+      f.regions = f.regions.map(function (q) { return q.map(function (p) { return S.shiftLL(p, dE, dN); }); });
+    });
+  }
+
+  function applySavedShift(at) {
+    var saved = null;
+    try { saved = JSON.parse(getPref('shift') || 'null'); } catch (e) { saved = null; }
+    if (!saved || !at) return false;
+    var d = S.projection(at.lat, at.lng).toXY({ lat: saved.lat, lng: saved.lng });
+    if (Math.sqrt(d.x * d.x + d.y * d.y) > 3000 || (!saved.e && !saved.n)) return false;
+    moveAutoFaces(saved.e, saved.n);
+    state.shift = { e: saved.e, n: saved.n };
+    return true;
+  }
+
+  function describeShift() {
+    var e = state.shift.e, n = state.shift.n, parts = [];
+    if (Math.abs(n) > 0.001) parts.push(fmt(Math.abs(n), 2) + ' m ' + (n > 0 ? 'north' : 'south'));
+    if (Math.abs(e) > 0.001) parts.push(fmt(Math.abs(e), 2) + ' m ' + (e > 0 ? 'east' : 'west'));
+    return parts.length ? 'Moved ' + parts.join(', ') : 'Not moved';
+  }
+
+  var alignStep = 0.25;
+  function showAlign() {
+    state.mode = 'align';
+    var b = function (id, label) { return '<button class="btn" id="' + id + '" style="width:52px;height:46px;padding:0;font-size:20px">' + label + '</button>'; };
+    sheet(
+      '<h2>Line up with the photo</h2>' +
+      '<p class="muted small">Move the coloured outlines until they sit on the roof edges in the photo.</p>' +
+      '<div class="row" style="align-items:flex-start;gap:14px">' +
+      '<div style="display:grid;grid-template-columns:repeat(3,52px);gap:6px">' +
+      '<span></span>' + b('mvN', '↑') + '<span></span>' +
+      b('mvW', '←') + '<button class="btn" id="mvStep" style="width:52px;height:46px;padding:0;font-size:12px">' + (alignStep * 100) + ' cm</button>' + b('mvE', '→') +
+      '<span></span>' + b('mvS', '↓') + '<span></span>' +
+      '</div>' +
+      '<div class="grow"><p class="small" id="shiftText" style="margin-top:4px">' + describeShift() + '</p>' +
+      '<p class="muted small">Tap the middle button to change the step size.</p>' +
+      '<button class="btn block ghost" id="mvReset" style="margin-top:4px">Reset</button></div>' +
+      '</div>' +
+      '<button class="btn primary block" id="mvDone">Done</button>');
+    var move = function (dE, dN) {
+      moveAutoFaces(dE, dN);
+      state.shift = { e: state.shift.e + dE, n: state.shift.n + dN };
+      relayoutAll();
+      applySelection();
+      $('shiftText').textContent = describeShift();
+    };
+    on('mvN', 'click', function () { move(0, alignStep); });
+    on('mvS', 'click', function () { move(0, -alignStep); });
+    on('mvE', 'click', function () { move(alignStep, 0); });
+    on('mvW', 'click', function () { move(-alignStep, 0); });
+    on('mvStep', 'click', function () { alignStep = alignStep === 0.25 ? 0.1 : alignStep === 0.1 ? 0.5 : 0.25; showAlign(); });
+    on('mvReset', 'click', function () { move(-state.shift.e, -state.shift.n); state.shift = { e: 0, n: 0 }; $('shiftText').textContent = describeShift(); });
+    on('mvDone', 'click', function () {
+      var at = (state.google && state.google.center) || state.pick;
+      if (at) setPref('shift', JSON.stringify({ lat: at.lat, lng: at.lng, e: state.shift.e, n: state.shift.n }));
+      backToResults();
+    });
+    setTimeout(fitRoof, 280);
+  }
+
+  /* ------------------------------------------------------------------ only my house */
+
+  function startClip() {
+    state.drawTarget = 'clip';
+    state.mode = 'drawing';
+    state.drawPts = [];
+    renderDrawSheet();
+  }
+
+  function finishClip() {
+    state.clip = state.drawPts.slice();
+    state.drawPts = [];
+    state.drawTarget = 'face';
+    clearLayer('draw');
+    drawClip();
+    relayoutAll();
+    backToResults();
+  }
+
+  function clearClip() {
+    state.clip = null;
+    clearLayer('clip');
+    relayoutAll();
+    backToResults();
+  }
+
+  function drawClip() {
+    clearLayer('clip');
+    if (!state.clip) return;
+    layers.clip.push(new gm.Polyline({
+      map: map, path: state.clip.concat([state.clip[0]]), clickable: false, zIndex: 6,
+      strokeOpacity: 0, icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#FFFFFF', scale: 2.5 }, offset: '0', repeat: '10px' }]
+    }));
+  }
+
   /* Chosen panels solid, spare spaces faint. */
   function applySelection() {
     var list = panelList().list, n = state.n || list.length;
@@ -584,6 +698,7 @@
 
   function startTrace() {
     if (!state.source) state.source = 'manual';
+    state.drawTarget = 'face';
     state.mode = 'drawing';
     state.drawPts = [];
     clearLayer('pick');
@@ -593,20 +708,22 @@
   var startTraceAnother = startTrace;
 
   function renderDrawSheet() {
-    var n = state.drawPts.length;
-    var tip = n < 2 ? 'Tap the <span class="hl">two corners along the gutter</span> (the lowest edge of this roof face) first.'
+    var n = state.drawPts.length, clip = state.drawTarget === 'clip';
+    var tip = clip
+      ? 'Tap the corners of <span class="hl">your own roof</span>, going round it. For a semi or terrace, run along the party wall between you and your neighbour.'
+      : n < 2 ? 'Tap the <span class="hl">two corners along the gutter</span> (the lowest edge of this roof face) first.'
       : 'Now tap the rest of the corners of this roof face, going round it.';
     sheet(
-      '<h2>Trace a roof face</h2>' +
+      '<h2>' + (clip ? 'Only my house' : 'Trace a roof face') + '</h2>' +
       '<p>' + tip + '</p>' +
-      '<p class="muted small">' + plural(n, 'point') + ' · zoom in for accuracy · one face at a time (each slope of the roof is a face)</p>' +
+      '<p class="muted small">' + plural(n, 'point') + ' · zoom in for accuracy' + (clip ? ' · panels outside this outline are removed' : ' · one face at a time (each slope of the roof is a face)') + '</p>' +
       '<div class="row" style="margin-top:8px">' +
       '<button class="btn grow" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
-      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>Finish face</button>' +
+      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip ? 'Done' : 'Finish face') + '</button>' +
       '</div>' +
       '<button class="btn block ghost" id="cancel">Cancel</button>', { keepCollapsed: true });
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
-    on('done', 'click', finishFace);
+    on('done', 'click', function () { if (state.drawTarget === 'clip') finishClip(); else finishFace(); });
     on('cancel', 'click', cancelDraw);
   }
 
@@ -618,20 +735,20 @@
 
   function redrawDraft() {
     clearLayer('draw');
-    var pts = state.drawPts;
+    var pts = state.drawPts, clip = state.drawTarget === 'clip';
     if (pts.length >= 2) {
       layers.draw.push(new gm.Polyline({
         map: map, path: pts.concat(pts.length >= 3 ? [pts[0]] : []), clickable: false,
         strokeColor: '#FFFFFF', strokeWeight: 2, strokeOpacity: 0.9
       }));
-      layers.draw.push(new gm.Polyline({
+      if (!clip) layers.draw.push(new gm.Polyline({
         map: map, path: [pts[0], pts[1]], clickable: false, strokeColor: '#4DD4FF', strokeWeight: 5
       }));
     }
     pts.forEach(function (p, i) {
       layers.draw.push(new gm.Circle({
         map: map, center: p, radius: 0.35, clickable: false,
-        strokeColor: '#FFFFFF', strokeWeight: 2, fillColor: i < 2 ? '#4DD4FF' : '#FFB020', fillOpacity: 1
+        strokeColor: '#FFFFFF', strokeWeight: 2, fillColor: !clip && i < 2 ? '#4DD4FF' : '#FFB020', fillOpacity: 1
       }));
     });
   }
@@ -639,6 +756,7 @@
   function cancelDraw() {
     clearLayer('draw');
     state.drawPts = [];
+    state.drawTarget = 'face';
     if (state.faces.length) { state.mode = 'results'; showResults(); }
     else { state.mode = 'picked'; pick(state.pick, state.pick && state.pick.label); }
   }
@@ -900,6 +1018,11 @@
       '</div>' +
 
       '<button class="btn block ghost" id="viewRoof">See the layout on the roof</button>' +
+      '<div class="row" style="margin-top:8px">' +
+      (state.faces.some(function (f) { return f.auto; }) ? '<button class="btn grow" id="alignBtn">Line up with the photo</button>' : '') +
+      '<button class="btn grow" id="clipBtn">' + (state.clip ? 'Redraw my house' : 'Only my house') + '</button>' +
+      '</div>' +
+      (state.clip ? '<p class="muted small">Panels are kept inside your house outline (white dashes). <span class="a" id="clipClear">Use the whole building</span></p>' : '') +
       '<div class="slider-head" style="margin-top:10px"><span class="muted small">Number of panels (max ' + maxN + ')</span><b id="nVal">' + n + '</b></div>' +
       '<input type="range" id="nSlider" min="1" max="' + maxN + '" step="1" value="' + n + '">' +
       suggestionChips(recommended, best.quickest ? best.quickest.n : 0, maxN, n) +
@@ -955,6 +1078,9 @@
     });
     on('editAssump', 'click', showSettings);
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
+    on('alignBtn', 'click', showAlign);
+    on('clipBtn', 'click', startClip);
+    on('clipClear', 'click', clearClip);
     on('another', 'click', startTraceAnother);
     on('newSearch', 'click', newSearch);
   }
@@ -1110,7 +1236,7 @@
       else cancelDraw();
       return true;
     }
-    if (state.mode === 'face') { state.n = recommendedN(); showResults(); return true; }
+    if (state.mode === 'face' || state.mode === 'align') { backToResults(); return true; }
     if (state.mode === 'results' || state.mode === 'picked') { newSearch(); return true; }
     return false;
   };

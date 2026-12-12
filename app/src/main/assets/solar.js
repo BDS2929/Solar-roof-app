@@ -75,6 +75,12 @@
     return Math.abs(a) / 2;
   }
 
+  /* Moves a point dE metres east and dN metres north. */
+  function shiftLL(p, dE, dN) {
+    var k = EARTH_R * D2R;
+    return { lat: p.lat + dN / k, lng: p.lng + dE / (k * Math.cos(p.lat * D2R)) };
+  }
+
   /* Plan (as seen from above) area of a lat/lng polygon in m2. */
   function areaLL(points) {
     if (!points || points.length < 3) return 0;
@@ -188,7 +194,13 @@
       });
     });
     if (regions.length) s = 0;
+    // Optional outline of the user's own roof (e.g. one half of a semi): panels stay inside it.
+    var clip = opts.clip && opts.clip.length >= 3 ? opts.clip.map(pr.toXY).map(function (p) {
+      var u = p.x * cosA - p.y * sinA, vPlan = -p.x * sinA - p.y * cosA;
+      return { x: u, y: vPlan / cosP };
+    }) : null;
     function inRegions(u0, v0, u1, v1) {
+      if (clip && !rectInPoly(u0, v0, u1, v1, clip)) return false;
       if (!regions.length) return true;
       var um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
       var pts = [[u0, v0], [um, v0], [u1, v0], [u0, vm], [um, vm], [u1, vm], [u0, v1], [um, v1], [u1, v1]];
@@ -646,6 +658,7 @@
     DEFAULTS: DEFAULTS,
     MONTHS: MONTHS,
     projection: projection,
+    shiftLL: shiftLL,
     centroidLL: centroidLL,
     areaLL: areaLL,
     pointInPoly: pointInPoly,
