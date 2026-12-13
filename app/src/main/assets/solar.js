@@ -609,11 +609,50 @@
       rows.forEach(function (r) { longest = Math.max(longest, r.n * (r.w + g)); });
       return rows.filter(function (r) { return r.n * (r.w + g) >= 0.4 * longest - 1e-9; });
     }
-    // One orientation: the tidy rectangle, else tidy stepped rows, else every row ("Most panels").
+    /* Tidy stepped rows on one column grid: every row's panels sit in the same columns, so a longer
+       row along the gutter (or a shorter one under a hip) still looks neat. The column positions are
+       the ones that fit the most panels in all the rows together, centred when several do. */
+    function placeAligned(rows) {
+      if (!rows.length) return [];
+      var P = rows[0].w + g;
+      var ivs = rows.map(function (r) { return rowIntervals(r.v, r.w, r.h); });
+      var phases = [];
+      ivs.forEach(function (list) {
+        list.forEach(function (iv) { phases.push(((iv.a % P) + P) % P, ((iv.b % P) + P) % P); });
+      });
+      var best = null;
+      phases.forEach(function (ph) {
+        var total = 0, lo = Infinity, hi = -Infinity, cols = [];
+        ivs.forEach(function (list, ri) {
+          var us = [];
+          list.forEach(function (iv) {
+            var k0 = Math.ceil((iv.a - ph) / P - 1e-9), k1 = Math.floor((iv.b - ph) / P + 1e-9);
+            for (var k = k0; k <= k1; k++) us.push(ph + k * P);
+          });
+          cols.push(us);
+          total += us.length;
+          us.forEach(function (u) { lo = Math.min(lo, u); hi = Math.max(hi, u + rows[ri].w); });
+        });
+        var off = total ? Math.abs((lo + hi) / 2 - cu) : 0;
+        if (!best || total > best.total || (total === best.total && off < best.off - 1e-6)) best = { total: total, cols: cols, off: off };
+      });
+      var out = [];
+      best.cols.forEach(function (us, ri) {
+        var r = rows[ri];
+        us.forEach(function (u) { out.push([u, r.v, u + r.w, r.v + r.h]); });
+      });
+      return out;
+    }
+
+    // One orientation. Tidy: the clean rectangle, unless stepped rows on one column grid fit more
+    // panels (for example 5 along the gutter and 4 above on a hip end). Most panels: every row as long as it can be.
     function single(pk) {
       var rc = pk.rect;
-      if (tidy && rc && (face.auto || rc.area >= 0.85 * pk.n)) return place(rc.rows, rc.m, rc.lo, rc.hi);
-      return place(tidy ? noStubs(pk.rows) : pk.rows);
+      if (!tidy) return place(pk.rows);
+      var rect = rc ? place(rc.rows, rc.m, rc.lo, rc.hi) : [];
+      if (face.auto) return rect.length ? rect : place(noStubs(pk.rows));
+      var grid = placeAligned(noStubs(pk.rows));
+      return grid.length > rect.length ? grid : rect;
     }
 
     var chosen = null;

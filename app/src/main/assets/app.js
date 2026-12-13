@@ -1882,9 +1882,9 @@
     if (tidyN === mostN) return '';
     var t = zoneTidy(f) ? 1 : 0;
     return '<h3>Layout</h3><div class="chips">' +
-      '<button class="chip' + (t ? ' on' : '') + '" data-tidy="1">Tidy block · ' + tidyN + ' panels</button>' +
+      '<button class="chip' + (t ? ' on' : '') + '" data-tidy="1">Tidy grid · ' + tidyN + ' panels</button>' +
       '<button class="chip' + (!t ? ' on' : '') + '" data-tidy="0">Most panels · ' + mostN + ' panels</button></div>' +
-      '<p class="muted small">Tidy block is one clean rectangle. Most panels steps the rows to follow the roof shape, for example a longer row along the gutter.</p>';
+      '<p class="muted small">Tidy grid keeps every panel in the same neat columns; a row can still be longer along the gutter. Most panels makes each row as long as it can be, and can mix portrait and landscape rows.</p>';
   }
 
   function backToResults() {
@@ -2690,7 +2690,7 @@
       g[1].forEach(function (f) {
         if (f[2] === 'tidy') {
           html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' +
-            '<option value="1"' + (settings.tidy ? ' selected' : '') + '>Tidy blocks</option>' +
+            '<option value="1"' + (settings.tidy ? ' selected' : '') + '>Tidy grid</option>' +
             '<option value="0"' + (!settings.tidy ? ' selected' : '') + '>Most panels</option></select></label>';
         } else if (f[2] === 'orient') {
           html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' + ORIENTS.map(function (o) {

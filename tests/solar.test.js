@@ -288,18 +288,54 @@ test('shifting a point moves it the right distance', () => {
   assert.ok(Math.abs(q.x - 3) < 0.01 && Math.abs(q.y + 4) < 0.01);
 });
 
-test('hipped half-roof (user screenshot) takes a 4 x 2 block like the neighbour', () => {
+/* Rows of a layout (by height up the slope), each with its panels' left edges along the gutter. */
+function rowsOf(r, pts, az) {
+  const pr = S.projection(LAT, LNG), A = S.edgeAlignedAzimuth(pts, az) * Math.PI / 180;
+  const rows = {};
+  r.panels.forEach(p => {
+    const c = p.corners.map(q => pr.toXY(q));
+    const u = c.map(q => q.x * Math.cos(A) - q.y * Math.sin(A)), v = c.map(q => -q.x * Math.sin(A) - q.y * Math.cos(A));
+    const key = ((Math.min(...v) + Math.max(...v)) / 2).toFixed(1);
+    (rows[key] = rows[key] || []).push(Math.min(...u));
+  });
+  return Object.keys(rows).sort((a, b) => a - b).map(k => rows[k].sort((a, b) => a - b));   // gutter row first (lowest up the slope)
+}
+function columnsLineUp(rows, pitch) {
+  const base = rows[0][0];
+  return rows.every(row => row.every(u => { const k = (u - base) / pitch; return Math.abs(k - Math.round(k)) < 0.01; }));
+}
+
+test('hipped half-roof (user screenshot): tidy keeps one grid, with 5 along the gutter and 4 above', () => {
+  // Earlier this gave a 4 x 2 block; the user then pointed out a fifth panel fits on the gutter row.
   const pr = S.projection(LAT, LNG), K = 57.4;
   const pts = [[520, 1380], [1005, 1388], [995, 1125], [735, 1135]].map(([x, y]) => pr.toLL({ x: x / K, y: -y / K }));
   const az = Math.round(S.azimuthFromGutter(pts));
   assert.ok(Math.abs(az - 180) <= 2);
   const r = S.layoutFace({ points: pts, pitch: 35, azimuth: az }, Object.assign({}, S.DEFAULTS));
-  assert.strictEqual(r.count, 8);
   assert.strictEqual(r.orientation, 'portrait');
-  // one clean block: 2 rows of 4 (measured along the axis the layout uses)
-  const A = S.edgeAlignedAzimuth(pts, az) * Math.PI / 180;
-  const rows = new Set(r.panels.map(p => { const q = pr.toXY(p.center); return (-q.x * Math.sin(A) - q.y * Math.cos(A)).toFixed(2); }));
-  assert.strictEqual(rows.size, 2);
+  const rows = rowsOf(r, pts, az);
+  assert.deepStrictEqual(rows.map(x => x.length), [5, 4], JSON.stringify(rows));
+  assert.ok(columnsLineUp(rows, S.DEFAULTS.panelWidth + S.DEFAULTS.gap), 'columns line up');
+});
+
+test('hip end with a vent (user screenshot, 13 Dec): one more panel on the gutter row, clear of the vent', () => {
+  const pr = S.projection(LAT, LNG), K = 56.8;   // 1.154 m per panel column = 65.5 px
+  const pts = [[297, 565], [580, 565], [775, 812], [297, 812]].map(([x, y]) => pr.toLL({ x: x / K, y: -y / K }));   // ridge first
+  const vent = pr.toLL({ x: 700 / K, y: -795 / K });
+  const az = Math.round(S.facingFromDrawing(pts, []));
+  assert.ok(Math.abs(az - 180) <= 2, 'faces south: ' + az);
+  const face = { points: pts, pitch: 35, azimuth: az, obstacles: [{ type: 'dot', point: vent, radius: 0.35 }] };
+  const r = S.layoutFace(face, Object.assign({}, S.DEFAULTS));
+  const rows = rowsOf(r, pts, az);
+  assert.deepStrictEqual(rows.map(x => x.length), [5, 4], JSON.stringify(rows));
+  assert.ok(columnsLineUp(rows, S.DEFAULTS.panelWidth + S.DEFAULTS.gap), 'columns line up');
+  // no panel within the vent's clear circle
+  const v = pr.toXY(vent);
+  r.panels.forEach(p => {
+    const c = p.corners.map(q => pr.toXY(q)), xs = c.map(q => q.x), ys = c.map(q => q.y);
+    const dx = Math.max(Math.min(...xs) - v.x, 0, v.x - Math.max(...xs)), dy = Math.max(Math.min(...ys) - v.y, 0, v.y - Math.max(...ys));
+    assert.ok(Math.hypot(dx, dy) >= 0.34, 'panel too close to the vent');
+  });
 });
 
 test('rows follow the ridge of a drawn zone even with a rounded compass direction', () => {
