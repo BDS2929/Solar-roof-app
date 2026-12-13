@@ -1174,6 +1174,8 @@
       '<p class="muted small">Electricity ' + settings.importPrice + 'p, export ' + settings.exportPrice + 'p, ' +
       money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. <span class="a" id="editAssump">Change</span></p>' +
 
+      batteryCard(gen, kwp, n) +
+
       '<h3>Three estimates, kWh a year</h3><div class="card">' +
       (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for drawn zones</span>') : '') +
       line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">offline</span>')) +
@@ -1196,6 +1198,8 @@
       b.addEventListener('click', function () { state.n = +b.getAttribute('data-n'); showResults({ keepScroll: true }); });
     });
     on('editAssump', 'click', showSettings);
+    on('batAdd', 'click', function () { settings.batteryKwh = +$('batAdd').getAttribute('data-kwh'); saveSettings(); showResults({ keepScroll: true }); toast('Battery included in the figures'); });
+    on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
     on('alignBtn', 'click', showAlign);
     on('clipBtn', 'click', startClip);
@@ -1221,6 +1225,36 @@
     add(quickest, 'Quickest payback');
     add(maxN, 'Fill the roof');
     return '<div class="chips">' + chips.join('') + '</div>';
+  }
+
+  /* Ideal battery for the panels currently chosen, its cost and what it adds. */
+  function batteryCard(gen, kwp, n) {
+    var b = S.idealBattery(gen, kwp, settings);
+    var pct = function (x) { return fmt(x * 100) + '%'; };
+    var inc = settings.batteryKwh || 0;
+    var html = '<h3>Battery</h3>';
+    if (!b.worthIt) {
+      html += '<div class="notice warn" style="margin-bottom:8px">At these prices a battery does not pay for itself within ' + settings.years +
+        ' years on a single-rate tariff. The most useful size is still shown.</div>';
+    }
+    html += '<div class="card">' +
+      line('Ideal size for ' + plural(n, 'panel'), '<span class="hl">' + fmt(b.kwh, 1) + ' kWh</span>') +
+      line('Battery cost<div class="muted small">installed with the panels</div>', money(b.cost)) +
+      line('Extra saving', money(b.yearlySaving) + ' a year<div class="muted small">' + (b.payback ? 'pays back in ' + fmt(b.payback, 1) + ' years' : '') + '</div>') +
+      line('Solar used at home', pct(b.selfUseBefore) + ' → ' + pct(b.selfUseAfter) +
+        '<div class="muted small">covers ' + pct(b.coverBefore) + ' → ' + pct(b.coverAfter) + ' of your use</div>') +
+      line(settings.years + '-year gain from it<div class="muted small">includes a new battery after ' + settings.batteryLife + ' years</div>',
+        '<span style="color:' + (b.gain >= 0 ? 'var(--good)' : 'var(--bad)') + '">' + money(b.gain) + '</span>') +
+      '</div>' +
+      '<p class="muted small">Sized to fill on a typical sunny day and empty each evening; anything bigger would sit part-empty. ' +
+      'This assumes a single-rate tariff: on a time-of-use tariff with cheap night charging, a battery earns more and a bigger one can pay.</p>';
+    if (inc && Math.abs(inc - b.kwh) < 0.01) {
+      html += '<button class="btn block ghost" id="batRemove">Take the battery out of the figures</button>';
+    } else {
+      html += '<button class="btn block" id="batAdd" data-kwh="' + b.kwh + '">Include a ' + fmt(b.kwh, 1) + ' kWh battery in the figures</button>' +
+        (inc ? '<p class="muted small">The figures above currently include a ' + fmt(inc, 1) + ' kWh battery. <span class="a" id="batRemove">Take it out</span></p>' : '');
+    }
+    return html;
   }
 
   function line(k, v) { return '<div class="line"><span>' + k + '</span><span class="v">' + v + '</span></div>'; }
@@ -1275,6 +1309,8 @@
       ['fixedCost', 'Fixed cost: scaffold, inverter, labour (£)', 50],
       ['costPerKwp', 'Cost per kWp of panels (£)', 10],
       ['batteryCostPerKwh', 'Battery cost per kWh (£)', 10],
+      ['batteryFixedCost', 'Battery fixed cost (£)', 50],
+      ['batteryLife', 'Battery life (years)', 1],
       ['priceRise', 'Electricity price rise (% a year)', 0.1],
       ['inverterReplace', 'Inverter replacement in year 12 (£)', 50]
     ]],
@@ -1306,7 +1342,7 @@
       });
       html += '</div>';
     });
-    html += '<p class="muted small">Defaults: Ofgem price cap for Jan–Mar 2027 (32.69p), a typical no-strings export rate (13p), Ofgem typical use (2,700 kWh) and 2026 MCS install prices (about £1,600 per kWp for a 4 kWp system).</p>' +
+    html += '<p class="muted small">Defaults: Ofgem price cap for Jan–Mar 2027 (32.69p), a typical no-strings export rate (13p), Ofgem typical use (2,700 kWh) and 2026 MCS install prices (about £1,600 per kWp for a 4 kWp system). Battery: £900 + £420 per kWh installed with the panels (about £3,000 for 5 kWh), replaced after 12 years at 60% of today\'s price.</p>' +
       '<button class="btn primary block" id="setSave">Save</button>' +
       '<button class="btn block ghost" id="setReset">Reset to defaults</button>' +
       '<h3>Google API key</h3><p class="key muted">' + (key ? esc(key.slice(0, 6)) + '…' + esc(key.slice(-4)) : 'not set') + '</p>' +

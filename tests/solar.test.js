@@ -38,9 +38,12 @@ test('rectangular face fits the expected number of panels, whatever the directio
   // 10 m gutter, 5 m plan depth at 35 deg = 6.10 m up the slope.
   // Usable 9.2 m x 5.30 m: landscape 5 x 4 = 20 beats portrait 7 x 2 = 14.
   for (const az of [180, 200, 90, 300]) {
-    const r = S.layoutFace({ points: face(az, 10, 5), pitch: 35, azimuth: az }, { setback: 0.4, tidy: 0 });
+    const r = S.layoutFace({ points: face(az, 10, 5), pitch: 35, azimuth: az }, { setback: 0.4, tidy: 1 });
     assert.strictEqual(r.count, 20, `azimuth ${az}: ${r.count}`);
     assert.strictEqual(r.orientation, 'landscape');
+    // most panels may mix rows: 3 landscape rows of 5 + 1 portrait row of 7
+    const most = S.layoutFace({ points: face(az, 10, 5), pitch: 35, azimuth: az }, { setback: 0.4, tidy: 0 });
+    assert.ok(most.count >= 20, `most ${most.count}`);
     assert.ok(Math.abs(r.roofArea - 50 / Math.cos(35 * Math.PI / 180)) < 0.2);
   }
 });
@@ -321,4 +324,61 @@ test('a direction far from any edge is left as chosen', () => {
   const pts = face(180, 10, 5);
   assert.strictEqual(S.edgeAlignedAzimuth(pts, 135), 135);
   assert.ok(Math.abs(S.edgeAlignedAzimuth(pts, 170) - 180) < 0.01);
+});
+
+/* Hip-end face from a user screenshot, which already has a real installation of 5 + 3 panels. */
+function hipFace() {
+  const pr = S.projection(LAT, LNG), K = 58;
+  return [[215, 1098], [742, 1190], [575, 897], [470, 880]].map(([x, y]) => pr.toLL({ x: x / K, y: -y / K }));
+}
+function rowCounts(r, pts) {
+  const pr = S.projection(LAT, LNG), A = S.edgeAlignedAzimuth(pts, S.azimuthFromGutter(pts)) * Math.PI / 180;
+  const m = {};
+  r.panels.forEach(p => { const q = pr.toXY(p.center); const v = (-q.x * Math.sin(A) - q.y * Math.cos(A)).toFixed(2); m[v] = (m[v] || 0) + 1; });
+  return Object.keys(m).sort((a, b) => a - b).map(k => m[k]);   // gutter row first
+}
+
+test('hip end: reproduces the installer\'s 5 along the gutter and 3 above', () => {
+  const pts = hipFace(), az = Math.round(S.azimuthFromGutter(pts));
+  const r = S.layoutFace({ points: pts, pitch: 40, azimuth: az },
+    Object.assign({}, S.DEFAULTS, { panelLength: 1.65, panelWidth: 0.99, setback: 0.3, tidy: 1 }));
+  assert.deepStrictEqual(rowCounts(r, pts), [5, 3]);
+});
+
+test('hip end with modern panels: tidy keeps the pyramid, rows centred on the zone', () => {
+  const pts = hipFace(), az = Math.round(S.azimuthFromGutter(pts));
+  const r = S.layoutFace({ points: pts, pitch: 35, azimuth: az }, Object.assign({}, S.DEFAULTS, { setback: 0.2, tidy: 1 }));
+  assert.deepStrictEqual(rowCounts(r, pts), [5, 3]);
+  // the two rows share a centre line (a symmetric pyramid), within 3 cm
+  const pr = S.projection(LAT, LNG), A = S.edgeAlignedAzimuth(pts, az) * Math.PI / 180;
+  const byRow = {};
+  r.panels.forEach(p => { const q = pr.toXY(p.center); const v = (-q.x * Math.sin(A) - q.y * Math.cos(A)).toFixed(2); (byRow[v] = byRow[v] || []).push(q.x * Math.cos(A) - q.y * Math.sin(A)); });
+  const centres = Object.values(byRow).map(us => (Math.min(...us) + Math.max(...us)) / 2);
+  assert.ok(Math.abs(centres[0] - centres[1]) < 0.03, `row centres ${centres}`);
+});
+
+test('battery price: fixed part plus per kWh', () => {
+  assert.strictEqual(S.batteryPrice(0), 0);
+  assert.strictEqual(S.batteryPrice(5), 900 + 5 * 420);
+});
+
+test('ideal battery: sensible size for a typical system, bigger for more panels', () => {
+  const per = S.yieldPerKwp(LAT, 35, 180, 14).monthly;
+  const small = S.idealBattery(per.map(x => x * 3.5), 3.5, {});
+  const big = S.idealBattery(per.map(x => x * 7), 7, {});
+  assert.ok(small.kwh >= 2 && small.kwh <= 8, `small system battery ${small.kwh}`);
+  assert.ok(big.kwh >= small.kwh, `big ${big.kwh} vs small ${small.kwh}`);
+  assert.ok(small.selfUseAfter > small.selfUseBefore);
+  assert.ok(small.coverAfter <= 1);
+  assert.strictEqual(small.cost, S.batteryPrice(small.kwh));
+  assert.ok(small.payback > 3 && small.payback < 30, `payback ${small.payback}`);
+  // never bigger than what is filled and emptied on an average sunny day
+  assert.ok(small.kwh <= small.usefulKwh);
+});
+
+test('ideal battery: home rarely in during the day needs more storage than home all day', () => {
+  const per = S.yieldPerKwp(LAT, 35, 180, 14).monthly.map(x => x * 4.4);
+  const out = S.idealBattery(per, 4.4, { homeDay: 0.35 });
+  const home = S.idealBattery(per, 4.4, { homeDay: 0.65 });
+  assert.ok(out.usefulKwh >= home.usefulKwh, `${out.usefulKwh} vs ${home.usefulKwh}`);
 });

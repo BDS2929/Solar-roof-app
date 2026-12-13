@@ -38,7 +38,10 @@
     fixedCost: 1800,        // GBP scaffolding, inverter, labour base
     costPerKwp: 1150,       // GBP per kWp of panels
     batteryKwh: 0,          // kWh battery
-    batteryCostPerKwh: 450, // GBP per kWh of battery
+    batteryCostPerKwh: 420, // GBP per kWh of battery, installed alongside the panels
+    batteryFixedCost: 900,  // GBP fixed part of a battery install (hybrid inverter or charger, wiring)
+    batteryLife: 12,        // years before the battery is replaced
+    batteryReplaceShare: 0.6, // replacement cost as a share of today's battery cost
     priceRise: 2,           // % a year electricity price rise
     degradation: 0.5,       // % a year panel output loss
     inverterReplace: 1000,  // GBP, replaced in year 12
@@ -239,63 +242,174 @@
       return true;
     }
 
-    /* One grid per face, like a real installation: every row shares the same columns, so
-       panels line up both ways. All grid offsets are tried; the layout with most panels wins,
-       and among equal counts the one best centred on the face. */
+    /* ---- Row-by-row layout, the way installers work: rows run parallel to the gutter, each
+       row holds as many panels as its width allows, and each row is centred on the zone
+       (on a hip end this gives the familiar pyramid, e.g. 5 along the gutter and 3 above).
+       Tidy mode turns it into one clean rectangle when that keeps at least 85% of the panels;
+       "Most panels" on drawn zones may also mix portrait and landscape rows. ---- */
     var cu = 0, cv = 0;
     uv.forEach(function (p) { cu += p.x; cv += p.y; });
     cu /= uv.length; cv /= uv.length;
-    /* Where the grid can start. Evenly spaced trial positions, plus (for drawn zones) the
-       positions where a panel edge sits exactly at the edge gap from one of the zone's
-       corners, which is where tight layouts like 4 x 2 on a hipped half-roof are found. */
-    var STEPS = face.auto ? 8 : 24;
-    function starts(min, step, size, coords) {
-      var base = min + s, list = [], seen = {};
-      var add = function (o) {
-        var k = Math.round(o * 1000);
-        if (!seen[k]) { seen[k] = true; list.push(o); }
+
+    function fits(u, v, w, h) {
+      return rectInPoly(u - s, v - s, u + w + s, v + h + s, uv) && inRegions(u, v, u + w, v + h);
+    }
+
+    /* Where one panel can start along a row: intervals of u, scanned then sharpened to ~1 mm. */
+    var SCAN = face.auto ? 0.1 : 0.05;
+    function rowIntervals(v, w, h) {
+      var lo = minU + s, hi = maxU - s - w, out = [];
+      if (hi < lo - 1e-9) return out;
+      var n = Math.max(1, Math.ceil((hi - lo) / SCAN)), xs = [], ok = [], i;
+      for (i = 0; i <= n; i++) { var u = lo + (hi - lo) * i / n; xs.push(u); ok.push(fits(u, v, w, h)); }
+      var edge = function (bad, good) {
+        for (var k = 0; k < 14; k++) { var m = (bad + good) / 2; if (fits(m, v, w, h)) good = m; else bad = m; }
+        return good;
       };
+      for (i = 0; i <= n; i++) {
+        if (!ok[i]) continue;
+        var j = i;
+        while (j < n && ok[j + 1]) j++;
+        out.push({ a: i > 0 ? edge(xs[i - 1], xs[i]) : xs[i], b: j < n ? edge(xs[j + 1], xs[j]) : xs[j] });
+        i = j;
+      }
+      return out;
+    }
+
+    var rowCache = {};
+    function row(v, w, h) {
+      var key = Math.round(v * 1000) + '|' + w;
+      if (rowCache[key]) return rowCache[key];
+      var P = w + g, best = { n: 0 };
+      rowIntervals(v, w, h).forEach(function (iv) {
+        var n = Math.floor((iv.b - iv.a) / P + 1e-9) + 1;
+        var mid = (iv.a + iv.b - (n - 1) * P) / 2 + (n * P - g) / 2;
+        if (n > best.n || (n === best.n && Math.abs(mid - cu) < Math.abs(best.mid - cu))) best = { n: n, a: iv.a, b: iv.b, mid: mid };
+      });
+      rowCache[key] = best;
+      return best;
+    }
+
+    /* Trial heights for the first row: evenly spaced, plus (drawn zones) where a row edge sits
+       exactly at the edge gap from one of the zone's corners. */
+    var STEPS = face.auto ? 8 : 24;
+    function starts(step, size) {
+      var base = minV + s, list = [], seen = {};
+      var add = function (o) { var k = Math.round(o * 1000); if (!seen[k]) { seen[k] = true; list.push(o); } };
       for (var i = 0; i < STEPS; i++) add(base + i * step / STEPS);
-      if (!face.auto) coords.forEach(function (c) {
-        [c + s, c - s - size].forEach(function (edge) { add(base + (((edge - base) % step) + step) % step); });
+      if (!face.auto) uv.forEach(function (p) {
+        [p.y + s, p.y - s - size].forEach(function (e) { add(base + (((e - base) % step) + step) % step); });
       });
       return list;
     }
-    function tryOrientation(w, h) {
+
+    function stack(w, h, v0) {
+      var rows = [];
+      for (var v = v0; v + h + s <= maxV + 1e-9; v += h + g) {
+        var r = row(v, w, h);
+        if (r.n) rows.push({ v: v, w: w, h: h, r: r, n: r.n });
+      }
+      return rows;
+    }
+    function total(rows) { var n = 0; rows.forEach(function (r) { n += r.n; }); return n; }
+    function vOff(rows) { return rows.length ? Math.abs((rows[0].v + rows[rows.length - 1].v + rows[rows.length - 1].h) / 2 - cv) : 0; }
+
+    /* Largest full rectangle within a stack: consecutive rows sharing one run of m panels. */
+    function bestRect(rows) {
       var best = null;
-      var vStarts = starts(minV, h + g, h, uv.map(function (p) { return p.y; }));
-      var uStarts = starts(minU, w + g, w, uv.map(function (p) { return p.x; }));
-      for (var a = 0; a < vStarts.length; a++) {
-        for (var b = 0; b < uStarts.length; b++) {
-          var rects = [], bu0 = Infinity, bu1 = -Infinity, bv0 = Infinity, bv1 = -Infinity;
-          for (var v = vStarts[a]; v + h + s <= maxV + 1e-9; v += h + g) {
-            for (var u = uStarts[b]; u + w + s <= maxU + 1e-9; u += w + g) {
-              if (rectInPoly(u - s, v - s, u + w + s, v + h + s, uv) && inRegions(u, v, u + w, v + h)) {
-                rects.push([u, v, u + w, v + h]);
-                bu0 = Math.min(bu0, u); bu1 = Math.max(bu1, u + w); bv0 = Math.min(bv0, v); bv1 = Math.max(bv1, v + h);
-              }
+      for (var i = 0; i < rows.length; i++) {
+        var mMax = Infinity;
+        for (var j = i; j < rows.length; j++) {
+          if (j > i && Math.abs(rows[j].v - rows[j - 1].v - (rows[j].h + g)) > 1e-6) break;
+          mMax = Math.min(mMax, rows[j].n);
+          var P = rows[j].w + g;
+          for (var m = mMax; m >= 1; m--) {
+            var lo = -Infinity, hi = Infinity;
+            for (var k = i; k <= j; k++) { lo = Math.max(lo, rows[k].r.a); hi = Math.min(hi, rows[k].r.b - (m - 1) * P); }
+            if (lo <= hi + 1e-9) {
+              var area = m * (j - i + 1);
+              if (!best || area > best.area) best = { area: area, i: i, j: j, m: m, lo: lo, hi: hi };
+              break;
             }
-          }
-          if (!rects.length) continue;
-          var off = Math.abs((bu0 + bu1) / 2 - cu) + Math.abs((bv0 + bv1) / 2 - cv);
-          if (!best || rects.length > best.rects.length || (rects.length === best.rects.length && off < best.off - 1e-6)) {
-            best = { rects: rects, off: off };
           }
         }
       }
-      return best ? best.rects : [];
+      return best;
     }
 
-    var portrait = tryOrientation(W, L);
-    var landscape = tryOrientation(L, W);
-    // Portrait is the norm on UK roofs; landscape only when it fits clearly more.
-    var use = landscape.length > Math.max(portrait.length * 1.15, portrait.length + 1) ? landscape : portrait;
-    if (opts.tidy !== false && opts.tidy !== 0 && use.length) {
-      var uw = use === landscape ? L : W, vh = use === landscape ? W : L;
-      use = tidyBlock(use, uw + g, vh + g, face.auto ? 0 : 0.7);
+    function bestSingle(w, h) {
+      var best = null, rect = null;
+      starts(h + g, h).forEach(function (v0) {
+        var rows = stack(w, h, v0), n = total(rows);
+        if (!n) return;
+        var off = vOff(rows);
+        if (!best || n > best.n || (n === best.n && off < best.off - 1e-6)) best = { n: n, rows: rows, off: off };
+        var rc = bestRect(rows);
+        if (rc) {
+          var sub = rows.slice(rc.i, rc.j + 1), ro = vOff(sub);
+          if (!rect || rc.area > rect.area || (rc.area === rect.area && ro < rect.off - 1e-6)) rect = { area: rc.area, rows: sub, m: rc.m, lo: rc.lo, hi: rc.hi, off: ro };
+        }
+      });
+      return best ? { w: w, h: h, n: best.n, rows: best.rows, rect: rect } : null;
     }
-    var orientation = use === landscape ? 'landscape' : 'portrait';
-    if (use.length && use !== landscape && use !== portrait) orientation = landscape.indexOf(use[0]) >= 0 ? 'landscape' : 'portrait';
+
+    var memo = {};
+    function mixedFrom(v) {
+      var key = Math.round(v * 1000);
+      if (memo[key]) return memo[key];
+      var best = { n: 0, rows: [] };
+      [[W, L], [L, W]].forEach(function (d) {
+        var w = d[0], h = d[1];
+        if (v + h + s > maxV + 1e-9) return;
+        var r = row(v, w, h), rest = mixedFrom(v + h + g), n = r.n + rest.n;
+        if (n > best.n) best = { n: n, rows: (r.n ? [{ v: v, w: w, h: h, r: r, n: r.n }] : []).concat(rest.rows) };
+      });
+      memo[key] = best;
+      return best;
+    }
+
+    var tidy = opts.tidy !== false && opts.tidy !== 0;
+    var por = bestSingle(W, L), lan = bestSingle(L, W);
+    // Portrait is the norm on UK roofs; landscape only when it fits clearly more.
+    var pick = !lan || (por && !(lan.n > Math.max(por.n * 1.15, por.n + 1))) ? por : lan;
+    var use = [], orientation = null;
+    function place(rows, m, lo, hi) {
+      rows.forEach(function (r) {
+        var P = r.w + g, n = m || r.n;
+        var a = m ? lo : r.r.a, b = m ? hi : r.r.b - (n - 1) * P;
+        var u0 = Math.max(a, Math.min(b, cu - (n * P - g) / 2));
+        for (var k = 0; k < n; k++) use.push([u0 + k * P, r.v, u0 + k * P + r.w, r.v + r.h]);
+      });
+    }
+    if (pick) {
+      orientation = pick.w === W ? 'portrait' : 'landscape';
+      var rc = pick.rect;
+      if (tidy && rc && (face.auto || rc.area >= 0.85 * pick.n)) {
+        place(rc.rows, rc.m, rc.lo, rc.hi);
+      } else if (tidy) {
+        var longest = 0;
+        pick.rows.forEach(function (r) { longest = Math.max(longest, r.n); });
+        place(pick.rows.filter(function (r) { return r.n >= 0.4 * longest; }));
+      } else {
+        var mix = null;
+        if (!face.auto) {
+          var seenV = {};
+          starts(L + g, L).concat(starts(W + g, W)).forEach(function (v0) {
+            var k = Math.round(v0 * 1000);
+            if (seenV[k]) return;
+            seenV[k] = true;
+            var m = mixedFrom(v0);
+            if (m.n && (!mix || m.n > mix.n)) mix = m;
+          });
+        }
+        if (mix && mix.n > pick.n) {
+          place(mix.rows);
+          var kinds = {};
+          mix.rows.forEach(function (r) { kinds[r.w === W ? 'portrait' : 'landscape'] = true; });
+          orientation = Object.keys(kinds).length > 1 ? 'mixed' : Object.keys(kinds)[0];
+        } else place(pick.rows);
+      }
+    }
     if (!use.length) orientation = null;
 
     function back(u, v) {
@@ -643,7 +757,7 @@
       monthly.push({ gen: G, use: C, selfUse: S + B, exported: E });
     }
     var pvCost = kwp > 0 ? o.fixedCost + o.costPerKwp * kwp : 0;
-    var batteryCost = o.batteryKwh > 0 ? o.batteryKwh * o.batteryCostPerKwh : 0;
+    var batteryCost = batteryPrice(o.batteryKwh, o);
     var cost = pvCost + batteryCost;
     var imp = o.importPrice / 100, exp = o.exportPrice / 100;
     var year1 = (direct + battery) * imp + exported * exp;
@@ -654,6 +768,7 @@
       var rise = Math.pow(1 + o.priceRise / 100, y - 1);
       var saving = ((direct + battery) * imp * rise + exported * exp) * fade;
       var spend = (y === 12 && kwp > 0) ? o.inverterReplace : 0;
+      if (batteryCost && y === o.batteryLife + 1) spend += batteryCost * o.batteryReplaceShare;
       var before = cumulative;
       cumulative += saving - spend;
       if (payback === null && cumulative >= 0 && saving > 0) {
@@ -679,6 +794,48 @@
       cumulative: yearly,
       co2Kg: gen * o.co2PerKwh,
       monthly: monthly
+    };
+  }
+
+  function batteryPrice(kwh, o) {
+    o = o || DEFAULTS;
+    return kwh > 0 ? (o.batteryFixedCost || 0) + kwh * o.batteryCostPerKwh : 0;
+  }
+
+  /*
+   * The best battery for a given set of panels. Every size from 1 to 20 kWh is run through the
+   * same month-by-month model as the money figures; the ideal size is the one with the best
+   * 25-year gain (including a replacement when the battery wears out), but never bigger than
+   * the size that is still filled and emptied on an average day in the sunniest month.
+   */
+  function idealBattery(monthlyGen, kwp, opts) {
+    var o = Object.assign({}, DEFAULTS, opts || {}, { batteryKwh: 0 });
+    var base = finance(monthlyGen, kwp, o);
+    var curve = [], best = null, maxSaving = 0;
+    for (var kwh = 1; kwh <= 20 + 1e-9; kwh += 0.5) {
+      var f = finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: kwh }));
+      var point = {
+        kwh: kwh, cost: f.batteryCost, saving: f.savingYear1 - base.savingYear1, gain: f.net - base.net,
+        selfUseShare: f.selfUseShare, coverShare: f.coverShare
+      };
+      curve.push(point);
+      maxSaving = Math.max(maxSaving, point.saving);
+      if (!best || point.gain > best.gain + 1e-6) best = point;
+    }
+    // smallest size that already gives 95% of the most any battery could save here
+    var useful = curve.filter(function (p) { return p.saving >= 0.95 * maxSaving; })[0] || curve[curve.length - 1];
+    var pickIt = best.gain > 0 ? (best.kwh <= useful.kwh ? best : useful) : useful;
+    return {
+      kwh: pickIt.kwh,
+      usefulKwh: useful.kwh,
+      worthIt: best.gain > 0,
+      cost: pickIt.cost,
+      yearlySaving: pickIt.saving,
+      payback: pickIt.saving > 0 ? pickIt.cost / pickIt.saving : null,
+      gain: pickIt.gain,
+      selfUseBefore: base.selfUseShare, selfUseAfter: pickIt.selfUseShare,
+      coverBefore: base.coverShare, coverAfter: pickIt.coverShare,
+      curve: curve
     };
   }
 
@@ -727,6 +884,8 @@
     tidyBlock: tidyBlock,
     finance: finance,
     bestSize: bestSize,
+    idealBattery: idealBattery,
+    batteryPrice: batteryPrice,
     sum: sum
   };
 
