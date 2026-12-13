@@ -294,10 +294,11 @@
     on('mapKey', 'click', function () { showSetup(null); });
   }
 
+  /* Only satellite or satellite-with-names is remembered; the street map is just a test. */
   function setMapType(t) {
     if (!map) return;
     map.setMapTypeId(t);
-    setPref('mapType', t);
+    if (t === 'satellite' || t === 'hybrid') setPref('mapType', t);
   }
 
   function mapProblem(msg) {
@@ -324,7 +325,7 @@
     var mapOpts = {
       center: view ? { lat: view.lat, lng: view.lng } : { lat: 52.6, lng: -1.6 },
       zoom: view ? Math.min(view.zoom, 20) : 6,
-      mapTypeId: getPref('mapType') || 'satellite',
+      mapTypeId: getPref('mapType') === 'hybrid' ? 'hybrid' : 'satellite',
       tilt: 0,
       heading: 0,
       disableDefaultUI: true,

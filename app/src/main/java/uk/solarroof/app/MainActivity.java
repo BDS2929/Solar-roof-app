@@ -569,23 +569,27 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Recent lines from the map's own log, e.g. why Google refused the key. */
+    /** The map library's own messages, e.g. why Google refused the key (only this app's log is readable). */
     private String mapLog() {
         StringBuilder out = new StringBuilder();
         try {
-            Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "600", "-v", "brief"});
+            Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-v", "brief", "-s",
+                    "Google Android Maps SDK:*", "Google Maps Android API:*", "MapsInitializer:*"});
             List<String> keep = new ArrayList<>();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    String l = line.toLowerCase(Locale.ROOT);
-                    if ((l.contains("maps") || l.contains("api key") || l.contains("authoriz"))
-                            && (l.contains("api") || l.contains("auth") || l.contains("key") || l.contains("error") || l.contains("fail"))) {
-                        keep.add(line);
-                    }
+                    if (line.startsWith("-----") || line.trim().isEmpty()) continue;
+                    keep.add(line);
                 }
             }
-            for (int i = Math.max(0, keep.size() - 8); i < keep.size(); i++) out.append(keep.get(i)).append('\n');
+            // Authorization problems first, as they explain a grey map
+            for (String l : keep) if (l.contains("Authorization") || l.contains("API Key") || l.contains("Ensure")) out.append(l).append('\n');
+            if (out.length() == 0) {
+                for (int i = Math.max(0, keep.size() - 6); i < keep.size(); i++) out.append(keep.get(i)).append('\n');
+            }
+            if (out.length() > 3000) out.setLength(3000);
+            if (out.length() == 0) out.append("(no messages from the map library)");
         } catch (Throwable t) {
             out.append("log unavailable: ").append(t.getMessage());
         }
