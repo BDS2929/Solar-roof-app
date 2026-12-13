@@ -2351,7 +2351,7 @@
       '<p style="margin:6px 0"><b>3.</b> See the panels, output, savings, payback and battery options, and save a PDF report.</p>' +
       '</div>' +
       '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + PRICES.result +
-      ', or ' + PRICES.bundle + ' with the PDF report.</div>' +
+      ' and the PDF report ' + PRICES.report + ', or ' + PRICES.bundle + ' for both (' + PRICES.saving + ' off).</div>' +
       '<h3>Disclaimer</h3>' +
       '<div class="notice warn" id="welcomeDisc">' + esc(S.DISCLAIMER) + '</div>' +
       '<label class="f" style="display:flex;gap:10px;align-items:center;margin-top:14px"><input type="checkbox" id="welcomeHide" style="width:auto"' + (hidden ? ' checked' : '') + '>' +
@@ -2366,7 +2366,8 @@
 
   /* ------------------------------------------------------------------ results: first one free, then paid */
 
-  var PRICES = { result: '50p', bundle: '75p', report: '25p' };
+  // Results 50p, PDF report 50p, both together 80p (20% off the £1 they cost separately).
+  var PRICES = { result: '50p', bundle: '80p', report: '50p', saving: '20%' };
   // Until Google Play Billing is added, every purchase is a test purchase: nothing is charged.
   var TEST_PURCHASES = true;
 
@@ -2455,7 +2456,7 @@
       ((state.address || state.addressFound) ? '<p class="muted small">' + esc(state.address || state.addressFound) + '</p>' : '') +
       '<div class="stats"><div class="stat sun"><b>' + n + '</b><span>panels fit · up to ' + fmt(n * settings.panelWatts / 1000, 1) + ' kWp</span></div></div>' +
       '<p>Unlock the results for this roof: the best number of panels, output a year, savings and payback, battery and car charging, month by month.</p>' +
-      '<button class="btn primary block" data-buy="bundle">Results + PDF report · ' + PRICES.bundle + '</button>' +
+      '<button class="btn primary block" data-buy="bundle">Results + PDF report · ' + PRICES.bundle + ' <span style="font-weight:500">(' + PRICES.saving + ' off)</span></button>' +
       '<button class="btn block" data-buy="result" style="margin-top:8px">Results only · ' + PRICES.result + '</button>' +
       testNotice() +
       '<p class="muted small">Pay once per roof, then change the design as often as you like.</p>' +
