@@ -732,3 +732,23 @@ test('your own battery size: same figures as a suggested size when equal, and th
   assert.ok(big.selfUseAfter >= small.selfUseAfter, 'and keeps at least as much solar at home');
   assert.ok(big.kwh === 15 && small.kwh === 2);
 });
+
+test('gutter edge: tapping an edge sets the slope to face out across it, whichever way the zone was drawn', () => {
+  const pr = S.projection(LAT, LNG);
+  const rect = [[-4, 2], [4, 2], [4, -2], [-4, -2]].map(([x, y]) => pr.toLL({ x, y }));   // clockwise, north edge first
+  assert.strictEqual(Math.round(S.edgeOutwardAzimuth(rect, 0)), 0);     // north edge → slopes down to the north
+  assert.strictEqual(Math.round(S.edgeOutwardAzimuth(rect, 1)), 90);
+  assert.strictEqual(Math.round(S.edgeOutwardAzimuth(rect, 2)), 180);   // south edge → south
+  assert.strictEqual(Math.round(S.edgeOutwardAzimuth(rect, 3)), 270);
+  const ccw = rect.slice().reverse();                                     // drawn the other way round
+  assert.strictEqual(Math.round(S.edgeOutwardAzimuth(ccw, 0)), 180);     // (-4,-2)→(4,-2)... reversed: first edge is the south side
+  assert.strictEqual(S.gutterEdge(rect, 180), 2);
+  assert.strictEqual(S.gutterEdge(rect, 0), 0);
+  assert.strictEqual(S.gutterEdge(rect, 200), 2, 'within 35°');
+  // hip end: long gutter at the bottom, short ridge at the top, sloping hips
+  const hip = [[-1, 2], [1, 2], [4, -2], [-4, -2]].map(([x, y]) => pr.toLL({ x, y }));
+  assert.strictEqual(S.gutterEdge(hip, 180), 2);
+  const tap = pr.toLL({ x: 0.5, y: -1.7 });
+  const e = S.nearestEdge(rect, tap);
+  assert.strictEqual(e.i, 2); assert.ok(Math.abs(e.d - 0.3) < 0.01);
+});

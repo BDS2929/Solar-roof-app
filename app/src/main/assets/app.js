@@ -490,11 +490,37 @@
     if (state.mode === 'drawing') { placeAt(p, false); return; }
     if (state.mode === 'loading') return;
     if (state.mode === 'align') { toast('Use the arrows to move the outlines'); return; }
-    if (state.mode === 'face' || state.mode === 'results') {
+    if (state.mode === 'face') {
+      var ef = state.faces[state.editing];
+      if (ef && !ef.auto && setGutterAt(ef, p)) return;
+      toast('Tap an edge of the zone to make it the gutter, or tap another zone to change it.');
+      return;
+    }
+    if (state.mode === 'results') {
       toast('Tap a zone to change or remove it. To check another house, tap New search.');
       return;
     }
     pick(p, null);
+  }
+
+  /* Zone editor: a tap on (or close to) an edge of the zone makes that edge the gutter; the arrow then points down across it. */
+  function setGutterAt(f, p) {
+    if (!f.points || f.points.length < 3) return false;
+    var e = S.nearestEdge(f.points, p);
+    var mpp = 156543.03392 * Math.cos(p.lat * Math.PI / 180) / Math.pow(2, (map && map.getZoom()) || 20);   // metres per screen pixel
+    if (e.i < 0 || e.d > Math.max(0.8, 26 * mpp)) return false;
+    f.azimuth = Math.round(S.edgeOutwardAzimuth(f.points, e.i)) % 360;
+    f.dirSet = true;
+    refreshFace();
+    toast('Gutter set: slopes down to ' + f.azimuth + '° ' + S.compassName(f.azimuth).toLowerCase());
+    return true;
+  }
+
+  /* A small compass with the zone's arrow (pointing downhill). */
+  function compassDial(az) {
+    return '<svg class="dial" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21.5"/>' +
+      '<text x="24" y="11.5">N</text><path class="tk" d="M45.5 24h-3M24 45.5v-3M2.5 24h3"/>' +
+      '<g transform="rotate(' + Math.round(az) + ' 24 24)"><path class="ar" d="M24 33V15"/><path class="hd" d="M24 9.5l-5 7.5h10z"/></g></svg>';
   }
 
   function pick(p, label) {
@@ -610,8 +636,9 @@
       f.panelPolys = [];
       var editing = state.mode === 'face' && state.editing === idx;
       var tap = function (e) { onFaceTap(f, e); };
+      var through = drawingTaps || editing;   // taps on the zone being edited go to the map: tap an edge to set the gutter
       f.overlay = new gm.Polygon({
-        map: map, paths: f.points, clickable: !drawingTaps,
+        map: map, paths: f.points, clickable: !through,
         strokeColor: editing ? '#FFFFFF' : f.colour, strokeWeight: editing ? 3 : 1.5, strokeOpacity: 0.9,
         fillColor: f.colour, fillOpacity: editing ? 0.2 : 0.06
       });
@@ -630,9 +657,15 @@
           strokeColor: '#FFFFFF', strokeWeight: 1, fillColor: '#FFFFFF', fillOpacity: 1
         }));
       }
+      if (editing && !f.auto && f.points.length >= 3) {
+        var gi = S.gutterEdge(f.points, f.azimuth), gn = f.points.length;
+        layers.faces.push(new gm.Polyline({
+          map: map, path: [f.points[gi], f.points[(gi + 1) % gn]], clickable: false, zIndex: 6, strokeColor: '#4DD4FF', strokeWeight: 6, strokeOpacity: 1
+        }));
+      }
       (f.layout ? f.layout.panels : []).forEach(function (p) {
         var poly = new gm.Polygon({
-          map: map, paths: p.corners, clickable: !drawingTaps, zIndex: 2,
+          map: map, paths: p.corners, clickable: !through, zIndex: 2,
           strokeColor: '#0B0F1A', strokeWeight: 0.8, fillColor: f.colour, fillOpacity: 0.9
         });
         poly.addListener('click', tap);
@@ -1459,7 +1492,7 @@
     $('overlay').hidden = false;
     $('overlayBody').innerHTML =
       '<div class="row"><h2 class="grow">PDF report</h2><button class="btn" id="rpClose">Close</button></div>' +
-      '<p class="muted small">A two-page report of this design: the key figures, the roof from above' + (groups.length ? ' and on your photo' : '') +
+      '<p class="muted small">A short report of this design: the key figures, the roof from above' + (groups.length ? ' and on your photo' : '') +
       ', each zone, month-by-month output, money, battery and the assumptions. It is saved in Downloads/My Solar Project on this phone.</p>' +
       '<label class="f"><span>Address</span><textarea id="rpAddr" rows="2" style="width:100%">' + esc(state.address || state.addressFound || '') + '</textarea></label>' +
       (!state.address && !state.addressFound ? '<p class="muted small" id="rpAddrNote">Looking up the address…</p>' : '') +
@@ -1506,7 +1539,7 @@
         btn.disabled = false;
         btn.textContent = 'Create the PDF again';
         out.innerHTML = '<div class="notice" style="margin:0">Saved in Downloads/My Solar Project as <b>' + esc(name) + '</b> (' + plural(res.pages, 'page') + ').</div>' +
-          (uri ? '<div class="row" style="margin-top:8px"><button class="btn grow" id="rpOpen">Open</button><button class="btn primary grow" id="rpShare">Share</button></div>' : '');
+          (uri ? '<div class="row" style="margin-top:8px"><button class="btn primary grow" id="rpOpen">Open</button><button class="btn grow" id="rpShare">Share</button></div>' : '');
         on('rpOpen', 'click', function () { try { native.openFile(uri); } catch (e) { /* ignore */ } });
         on('rpShare', 'click', function () { try { native.shareFile(uri); } catch (e) { /* ignore */ } });
       });
@@ -1773,7 +1806,7 @@
       var az = Math.round(S.facingFromDrawing(g.points, oth, g.photo ? 'gutter' : 'ridge'));
       if (Math.abs(((az - g.azimuth + 540) % 360) - 180) > 1) { g.azimuth = az; relayoutAll(); }
     });
-    toast('Slopes down to the ' + S.compassName(f.azimuth).toLowerCase() + '. Wrong way? Tap Flip.', 4500);
+    toast('Gutter in blue: slopes down to the ' + S.compassName(f.azimuth).toLowerCase() + '. Wrong edge? Tap the right one.', 5000);
   }
 
   function showFaceEditor() {
@@ -1799,18 +1832,17 @@
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
-      '<button class="btn block" id="flipDir" style="margin-top:10px">' + ico('flip') + 'Wrong way? Flip: it slopes down to the ' + S.compassName((f.azimuth + 180) % 360).toLowerCase() + '</button>' +
+      '<div class="card dircard">' +
+        '<div class="row" style="gap:12px;padding:10px 0 8px">' + compassDial(f.azimuth) +
+        '<div class="grow"><b id="dirText">Slopes down to ' + Math.round(f.azimuth) + '° · ' + S.compassName(f.azimuth).toLowerCase() + '</b>' +
+        '<div class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery.' : 'The gutter is the <b class="gut">blue edge</b> on the map. Wrong edge? Tap the right one and the arrow turns to point down across it.') + '</div></div></div>' +
+        '<div class="chips" style="padding-bottom:10px">' + dirs.map(function (d) {
+          return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
+        }).join('') + '</div></div>' +
       '<button class="btn block" id="adjust" style="margin-top:8px">' + ico('move') + 'Adjust the zone: move, add or delete corners</button>' +
       (advancedLevel() ? orientChoice(f) + layoutChoice(f) : '') +
       shapeSection(f) +
       obstacleSection(f) +
-      '<h3>Faces towards (slopes down to)</h3>' +
-      '<div class="chips">' + dirs.map(function (d) {
-        return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
-      }).join('') + '</div>' +
-      '<div class="slider-head" style="margin-top:8px"><span class="muted small">Exact direction</span><b id="azVal">' + f.azimuth + '° ' + S.compassName(f.azimuth) + '</b></div>' +
-      '<input type="range" id="az" min="0" max="359" step="1" value="' + f.azimuth + '">' +
-      '<p class="muted small">' + (f.auto ? 'Panels are laid in rows square to this direction.' : 'Worked out from the gutter, the first two corners you drew. The buttons snap to the roof\'s real bearing, and panel rows always run parallel to the ridge or gutter edge you drew.') + ' The white arrow on the map points downhill.</p>' +
       '<h3>Roof pitch</h3>' +
       '<div class="chips">' + pitchPresets.map(function (p) {
         return '<button class="chip' + (Math.abs(f.pitch - p[1]) < 0.5 ? ' on' : '') + '" data-pitch="' + p[1] + '">' + p[0] + ' ' + p[1] + '°</button>';
@@ -1851,18 +1883,11 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-gap]'), function (b) {
       b.addEventListener('click', function () { f.setback = +b.getAttribute('data-gap'); refreshFace(); });
     });
-    on('az', 'change', function () { f.azimuth = +$('az').value; f.dirSet = true; refreshFace(); });
-    on('az', 'input', function () { $('azVal').textContent = $('az').value + '° ' + S.compassName(+$('az').value); });
+
     on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
     on('another', 'click', chooseAnother);
     on('adjust', 'click', startAdjust);
-    on('flipDir', 'click', function () {
-      f.azimuth = (Math.round(f.azimuth) + 180) % 360;
-      f.dirSet = true;
-      refreshFace();
-      toast('Now slopes down to the ' + S.compassName(f.azimuth).toLowerCase());
-    });
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
     on('square', 'click', function () { if (straightenZone(f)) { showFaceEditor(); toast('Zone straightened'); } });

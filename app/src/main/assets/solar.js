@@ -196,6 +196,43 @@
     return normAz(Math.atan2(nx, ny) / D2R);
   }
 
+  /* Outward bearing of edge i (corner i to corner i+1): the way the roof slopes down if that edge is the gutter. */
+  function edgeOutwardAzimuth(points, i) {
+    var c = centroidLL(points), pr = projection(c.lat, c.lng), n = points.length, xy = points.map(pr.toXY);
+    var area = 0;
+    for (var k = 0; k < n; k++) { var p = xy[k], q = xy[(k + 1) % n]; area += p.x * q.y - q.x * p.y; }
+    var a = xy[i % n], b = xy[(i + 1) % n], ex = b.x - a.x, ey = b.y - a.y;
+    // anticlockwise outline: the outside is on the right of each edge
+    var nx = area > 0 ? ey : -ey, ny = area > 0 ? -ex : ex;
+    return normAz(Math.atan2(nx, ny) / D2R) + 0;   // + 0 turns -0 into 0
+  }
+
+  /* Which edge is the gutter of a slope facing this way: the longest edge facing within 35° of it, else the closest. */
+  function gutterEdge(points, azimuth) {
+    var c = centroidLL(points), pr = projection(c.lat, c.lng), n = points.length, xy = points.map(pr.toXY);
+    var best = -1, bestLen = 0, closest = 0, closestCos = -2;
+    for (var i = 0; i < n; i++) {
+      var cs = Math.cos((edgeOutwardAzimuth(points, i) - azimuth) * D2R);
+      var len = Math.hypot(xy[(i + 1) % n].x - xy[i].x, xy[(i + 1) % n].y - xy[i].y);
+      if (cs > closestCos) { closestCos = cs; closest = i; }
+      if (cs >= Math.cos(35 * D2R) - 1e-9 && len > bestLen) { bestLen = len; best = i; }
+    }
+    return best >= 0 ? best : closest;
+  }
+
+  /* The edge of a zone nearest a point, and how far it is in metres. */
+  function nearestEdge(points, p) {
+    var c = centroidLL(points), pr = projection(c.lat, c.lng), n = points.length, xy = points.map(pr.toXY), q = pr.toXY(p);
+    var best = { i: -1, d: Infinity };
+    for (var i = 0; i < n; i++) {
+      var a = xy[i], b = xy[(i + 1) % n], ex = b.x - a.x, ey = b.y - a.y, L = ex * ex + ey * ey;
+      var t = L ? Math.max(0, Math.min(1, ((q.x - a.x) * ex + (q.y - a.y) * ey) / L)) : 0;
+      var d = Math.hypot(a.x + t * ex - q.x, a.y + t * ey - q.y);
+      if (d < best.d) best = { i: i, d: d };
+    }
+    return best;
+  }
+
   /*
    * Which way a slope drawn by the user faces (the bearing it slopes down to).
    *  1. If it shares an edge with another zone (a ridge or a hip between two slopes), it slopes away
@@ -1599,6 +1636,9 @@
     rectInPoly: rectInPoly,
     azimuthFromGutter: azimuthFromGutter,
     facingFromDrawing: facingFromDrawing,
+    edgeOutwardAzimuth: edgeOutwardAzimuth,
+    gutterEdge: gutterEdge,
+    nearestEdge: nearestEdge,
     edgeAlignedAzimuth: edgeAlignedAzimuth,
     squareZone: squareZone,
     zoneSkew: zoneSkew,

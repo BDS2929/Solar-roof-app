@@ -120,6 +120,15 @@
   .wstep { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .wstep:last-child { border-bottom: 0; }
   .repcard { display: flex; gap: 12px; align-items: center; padding: 10px 0; }
+  /* zone direction: compass with the arrow, the angle and the eight directions */
+  .dircard { margin-top: 10px; }
+  .dial { width: 54px; height: 54px; flex: none; }
+  .dial circle { fill: rgba(255,255,255,.04); stroke: rgba(255,255,255,.22); stroke-width: 1.5; }
+  .dial text { font-size: 8.5px; font-weight: 700; fill: var(--muted); text-anchor: middle; }
+  .dial .tk { stroke: rgba(255,255,255,.3); stroke-width: 1.5; }
+  .dial .ar { stroke: #fff; stroke-width: 2.4; stroke-linecap: round; }
+  .dial .hd { fill: #fff; }
+  .gut { color: #4DD4FF; }
 
   /* results: key numbers and tabs stay at the top of the sheet */
   .rhead { position: sticky; top: -4px; z-index: 3; background: var(--panel-solid); margin: -4px -16px 0; padding: 4px 16px 0;
