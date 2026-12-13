@@ -9,6 +9,7 @@
 
   var S = window.Solar;
   var native = window.Android || null;
+  var WEB = !native;   // the website version (GitHub Pages): no Android bridge
   var $ = function (id) { return document.getElementById(id); };
 
   var FACE_COLOURS = ['#FFB020', '#4DD4FF', '#7CFF6B', '#FF6BD6', '#B48CFF', '#FF8A4D', '#FFE066', '#5CFFC8'];
@@ -35,6 +36,16 @@
   }
 
   function httpGet(url) {
+    if (!native) {
+      // website: the browser fetches it (a site that does not allow this simply fails, like being offline)
+      return fetch(url).then(function (r) {
+        return r.text().then(function (body) {
+          var json = null;
+          try { json = JSON.parse(body); } catch (e) { /* not JSON */ }
+          return { status: r.status, body: body, json: json };
+        });
+      });
+    }
     return nativeCall('http', url).then(function (raw) {
       var r = JSON.parse(raw);
       var json = null;
@@ -58,6 +69,7 @@
   function apiKey() {
     var k = getPref('apiKey');
     if (!k) { try { k = (native && native.buildKey && native.buildKey()) || ''; } catch (e) { k = ''; } }
+    if (!k && WEB && window.MAPS_WEB_KEY) k = window.MAPS_WEB_KEY;   // the website's own key, added when the site is published
     return (k || '').trim();
   }
 
@@ -221,6 +233,10 @@
   }
 
   function showSetup(problem, fixLink) {
+    if (WEB && window.MAPS_WEB_KEY === '' && !getPref('apiKey') && !problem) {
+      sheet('<h2>My Solar Project</h2><div class="notice warn">The map is not switched on for this website yet. Please try again later, or use the Android app.</div>');
+      return;
+    }
     var key = apiKey();
     $('overlay').hidden = false;
     $('overlayBody').innerHTML =
@@ -291,7 +307,7 @@
   window.gm_authFailure = function () {
     mapsReady = false;
     setTimeout(function () {
-      if (!reportedCode) showSetup('Google rejected the API key for the map. Check that the Maps JavaScript API is enabled, billing is on, and any website restriction is exactly https://appassets.androidplatform.net/*', CONSOLE + 'apis/credentials');
+      if (!reportedCode) showSetup('Google rejected the API key for the map. Check that the Maps JavaScript API is enabled, billing is on, and any website restriction is exactly ' + (WEB ? location.origin : 'https://appassets.androidplatform.net') + '/*', CONSOLE + 'apis/credentials');
     }, 400);
   };
 
@@ -451,10 +467,32 @@
           var loc = res[0].geometry.location;
           goTo({ lat: loc.lat(), lng: loc.lng(), label: res[0].formatted_address });
         } else {
-          toast('Search is not available on this phone. Zoom in and tap the house instead.', 5000);
+          toast(status === 'ZERO_RESULTS' ? 'No match. Try a full postcode.' : 'Search is not available here. Zoom in and tap the house instead.', 5000);
         }
       });
-    } catch (e) { toast('Search is not available on this phone. Zoom in and tap the house instead.', 5000); }
+    } catch (e) { toast('Search is not available here. Zoom in and tap the house instead.', 5000); }
+  }
+
+  /* Where the phone is: the app's location, or on the website the browser's. */
+  function locateMe() {
+    if (native) return nativeCall('locate').then(function (raw) { return JSON.parse(raw); });
+    return new Promise(function (resolve, reject) {
+      if (!navigator.geolocation) { reject(new Error('not supported by this browser')); return; }
+      navigator.geolocation.getCurrentPosition(function (pos) { resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }); },
+        function (e) { reject(new Error(e && e.code === 1 ? 'permission refused' : 'not found')); }, { enableHighAccuracy: true, timeout: 15000 });
+    });
+  }
+
+  /* The address at a point: the phone's geocoder, or on the website Google's. Resolves to { label }. */
+  function reverseGeocode(p) {
+    if (native) return nativeCall('reverseGeocode', JSON.stringify({ lat: p.lat, lng: p.lng })).then(function (json) { return JSON.parse(json); });
+    return new Promise(function (resolve, reject) {
+      try {
+        new gm.Geocoder().geocode({ location: { lat: p.lat, lng: p.lng } }, function (res, status) {
+          if (status === 'OK' && res && res.length) resolve({ label: res[0].formatted_address }); else reject(new Error(status || 'no address'));
+        });
+      } catch (e) { reject(e); }
+    });
   }
 
   function goTo(r) {
@@ -467,8 +505,7 @@
   on('locBtn', 'click', function () {
     if (!mapsReady) return;
     toast('Finding you…');
-    nativeCall('locate').then(function (raw) {
-      var p = JSON.parse(raw);
+    locateMe().then(function (p) {
       map.setCenter({ lat: p.lat, lng: p.lng });
       map.setZoom(19);
       toast('Tap the house you want to check');
@@ -545,8 +582,7 @@
   /* The address of the house tapped, from the phone's geocoder (the search text is kept if there was one). */
   function lookUpAddress(p) {
     var at = state.pick;
-    nativeCall('reverseGeocode', JSON.stringify({ lat: p.lat, lng: p.lng })).then(function (json) {
-      var r = JSON.parse(json);
+    reverseGeocode(p).then(function (r) {
       if (state.pick !== at) return;
       state.addressFound = r.label;
       if (!at.label) state.address = r.label;
@@ -585,9 +621,14 @@
     if (!pts.length) return;
     var b = new gm.LatLngBounds();
     pts.forEach(function (p) { b.extend(p); });
-    var sh = $('sheet'), covered = sh.classList.contains('hidden') ? 0 : sh.getBoundingClientRect().height;
+    var sh = $('sheet'), hidden = sh.classList.contains('hidden'), r = sh.getBoundingClientRect();
     var safeTop = (window.__safe && window.__safe.top) || 0;
-    map.fitBounds(b, { top: 76 + safeTop, bottom: Math.round(covered) + 16, left: 24, right: 24 });
+    if (!hidden && r.left > 0 && r.right < window.innerWidth * 0.6) {
+      // website on a wide screen: the panel is on the left, so keep the roof in the space to its right
+      map.fitBounds(b, { top: 120 + safeTop, bottom: 40, left: Math.round(r.right) + 30, right: 40 });
+    } else {
+      map.fitBounds(b, { top: 76 + safeTop, bottom: Math.round(hidden ? 0 : r.height) + 16, left: 24, right: 24 });
+    }
     var once = gm.event && gm.event.addListenerOnce ? gm.event.addListenerOnce : null;
     var clamp = function () { if (map.getZoom() > maxImageryZoom) map.setZoom(maxImageryZoom); };
     if (once) once(map, 'idle', clamp); else setTimeout(clamp, 300);
@@ -1493,7 +1534,7 @@
     $('overlayBody').innerHTML =
       '<div class="row"><h2 class="grow">PDF report</h2><button class="btn" id="rpClose">Close</button></div>' +
       '<p class="muted small">A short report of this design: the key figures, the roof from above' + (groups.length ? ' and on your photo' : '') +
-      ', each zone, month-by-month output, money, battery and the assumptions. It is saved in Downloads/My Solar Project on this phone.</p>' +
+      ', each zone, month-by-month output, money, battery and the assumptions. ' + (WEB ? 'It is downloaded to this device.' : 'It is saved in Downloads/My Solar Project on this phone.') + '</p>' +
       '<label class="f"><span>Address</span><textarea id="rpAddr" rows="2" style="width:100%">' + esc(state.address || state.addressFound || '') + '</textarea></label>' +
       (!state.address && !state.addressFound ? '<p class="muted small" id="rpAddrNote">Looking up the address…</p>' : '') +
       '<label class="f"><span>Prepared for (optional)</span><input id="rpFor" type="text" value="' + esc(getPref('reportFor') || '') + '"></label>' +
@@ -1506,8 +1547,7 @@
     on('rpClose', 'click', function () { $('overlay').hidden = true; });
     on('rpMake', 'click', makeReport);
     if (!state.address && !state.addressFound && state.pick) {
-      nativeCall('reverseGeocode', JSON.stringify({ lat: state.pick.lat, lng: state.pick.lng })).then(function (json) {
-        var r = JSON.parse(json);
+      reverseGeocode(state.pick).then(function (r) {
         state.addressFound = r.label;
         if ($('rpAddr') && !$('rpAddr').value) $('rpAddr').value = r.label;
         if ($('rpAddrNote')) $('rpAddrNote').remove();
@@ -1538,8 +1578,17 @@
       return savePdfFile(name, res.base64).then(function (uri) {
         btn.disabled = false;
         btn.textContent = 'Create the PDF again';
-        out.innerHTML = '<div class="notice" style="margin:0">Saved in Downloads/My Solar Project as <b>' + esc(name) + '</b> (' + plural(res.pages, 'page') + ').</div>' +
-          (uri ? '<div class="row" style="margin-top:8px"><button class="btn primary grow" id="rpOpen">Open</button><button class="btn grow" id="rpShare">Share</button></div>' : '');
+        out.innerHTML = '<div class="notice" style="margin:0">' + (WEB ? 'Downloaded' : 'Saved in Downloads/My Solar Project') + ' as <b>' + esc(name) + '</b> (' + plural(res.pages, 'page') + ').</div>' +
+          (uri || webPdf ? '<div class="row" style="margin-top:8px"><button class="btn primary grow" id="rpOpen">Open</button>' +
+            (uri || canShareFile() ? '<button class="btn grow" id="rpShare">Share</button>' : '') + '</div>' : '');
+        if (WEB) {
+          on('rpOpen', 'click', function () { if (webPdf) window.open(webPdf.url, '_blank'); });
+          on('rpShare', 'click', function () {
+            if (!webPdf) return;
+            navigator.share({ files: [new File([webPdf.blob], webPdf.name, { type: 'application/pdf' })], title: webPdf.name }).catch(function () { /* cancelled */ });
+          });
+          return;
+        }
         on('rpOpen', 'click', function () { try { native.openFile(uri); } catch (e) { /* ignore */ } });
         on('rpShare', 'click', function () { try { native.shareFile(uri); } catch (e) { /* ignore */ } });
       });
@@ -1550,19 +1599,28 @@
     });
   }
 
+  function canShareFile() {
+    try { return !!(webPdf && navigator.canShare && navigator.canShare({ files: [new File([webPdf.blob], webPdf.name, { type: 'application/pdf' })] })); } catch (e) { return false; }
+  }
+
   function reportFileName(address) {
     var first = (address || '').split(',')[0].replace(/[^A-Za-z0-9 ._-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
     var dt = new Date(), day = dt.getFullYear() + '-' + ('0' + (dt.getMonth() + 1)).slice(-2) + '-' + ('0' + dt.getDate()).slice(-2);
     return 'Solar report ' + (first ? first + ' ' : '') + day + '.pdf';
   }
 
+  var webPdf = null;
   function savePdfFile(name, base64) {
     if (native && typeof native.savePdf === 'function') return nativeCall('savePdf', JSON.stringify({ name: name, data: base64 }));
     // in a browser: download it
+    var bin = atob(base64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var blob = new Blob([bytes], { type: 'application/pdf' }), url = URL.createObjectURL(blob);
     var a = document.createElement('a');
-    a.href = 'data:application/pdf;base64,' + base64;
+    a.href = url;
     a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
+    webPdf = { blob: blob, url: url, name: name };
     return Promise.resolve(null);
   }
 
@@ -2209,14 +2267,14 @@
       levelSwitch()) +
       pane('battery', batteryCard(gen, kwp, mo).replace('<h3>Battery</h3>', '')) +
       pane('report',
-(freePeriod() ? '<div class="notice" style="margin-bottom:10px">Free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</div>' : '') +
+(freePeriod() ? '<div class="notice" style="margin-bottom:10px">' + (WEB ? 'Free while the app is being tested' : 'Free until ' + niceDate(FREE_UNTIL)) + ', PDF report included.</div>' : '') +
       (!freePeriod() && rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
       '<div class="card"><div class="repcard">' + '<span class="wi">' + ico('report') + '</span>' +
       '<div class="grow"><b>Your PDF report</b><div class="muted small">The roof and panel layout, yearly and monthly output, costs, savings, payback and battery, with the disclaimer. Ready to share with installers.</div></div></div></div>' +
       '<button class="btn primary block" id="pdfReport" style="margin-top:10px">' + ico('report') + (reportUnlocked() ? 'Create a PDF report' : 'Add the PDF report · ' + priceTag('report')) + '</button>' +
       '<h3>' + ico('sun') + 'Estimates, kWh a year</h3><div class="card">' +
       (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for drawn zones</span>') : '') +
-      line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">offline</span>')) +
+      line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">' + (WEB ? 'in the Android app' : 'offline') + '</span>')) +
       line('Built-in sun model<div class="muted small">hourly sun path, no shading</div>', fmt(S.sum(genB))) +
       '</div>' +
       '<p class="muted small">Money figures use the ' + method + ' estimate.' +
@@ -2657,7 +2715,9 @@
       wstep('zone', '2. Draw the roof', 'Draw each slope, on the satellite map or on a photo of it.') +
       wstep('sun', '3. See the results', 'Panels, output, savings, payback and battery options, and a PDF report.') +
       '</div>' +
-      (freePeriod()
+      (WEB
+        ? '<div class="notice" style="margin-top:12px"><b>Free while the app is being tested, PDF report included.</b> This is the web version; the Android app is coming to Google Play.</div>'
+        : freePeriod()
         ? '<div class="notice" style="margin-top:12px"><b>Everything is free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</b> From ' + niceDate(dayAfter(FREE_UNTIL)) +
           ': your first result free, then the results for a roof £1 and the PDF report £1, or £1.60 for both (20% off)' +
           (LAUNCH.off && LAUNCH.ends ? ', with ' + Math.round(LAUNCH.off * 100) + '% off everything until ' + niceDate(LAUNCH.ends) : '') + '.</div>'
@@ -2704,6 +2764,7 @@
   // Development builds can preview the paid screens before the free period ends (Settings).
   function freePeriod() {
     if (STORE && !BILLING) return true;
+    if (WEB) return true;   // the website: free while the app is being tested
     return !!FREE_UNTIL && today() <= FREE_UNTIL && !(TEST_PURCHASES && getPref('previewPaid') === '1');
   }
   function launchOn() { return !freePeriod() && LAUNCH.off > 0 && (!LAUNCH.ends || today() <= LAUNCH.ends); }
