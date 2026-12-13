@@ -589,3 +589,44 @@ test('straighten: a skewed 4-corner trace becomes a rectangle square to the slop
   assert.ok(Math.hypot(hx[1].x - hx[0].x, hx[1].y - hx[0].y) > Math.hypot(hx[2].x - hx[3].x, hx[2].y - hx[3].y) + 4);
   assert.strictEqual(S.squareZone(hip.slice(0, 3), 180), null);
 });
+
+/* Size of each placed panel along the gutter (u) and up the slope (v), in metres. */
+function panelShapes(r) {
+  return (r.rects || []).map(q => ({ w: q[2] - q[0], h: q[3] - q[1] }));
+}
+
+test('panel orientation: portrait only, landscape only, or a mix', () => {
+  const zone = { points: face(180, 10, 5), pitch: 35, azimuth: 180 };
+  const base = { setback: 0.4, panelLength: 1.762, panelWidth: 1.134, gap: 0.02 };
+  for (const tidy of [1, 0]) {
+    const por = S.layoutFace(zone, Object.assign({ tidy, orient: 1 }, base));
+    const lan = S.layoutFace(zone, Object.assign({ tidy, orient: 2 }, base));
+    const mix = S.layoutFace(zone, Object.assign({ tidy, orient: 0 }, base));
+    assert.ok(por.count > 0 && lan.count > 0);
+    // portrait only: every panel stands upright (long side up the slope)
+    assert.strictEqual(por.orientation, 'portrait');
+    assert.ok(panelShapes(por).every(p => p.h > p.w), 'a portrait-only layout has a landscape panel');
+    // landscape only: every panel lies on its side
+    assert.strictEqual(lan.orientation, 'landscape');
+    assert.ok(panelShapes(lan).every(p => p.w > p.h), 'a landscape-only layout has a portrait panel');
+    // mix never fits fewer than the better of the two in "Most panels"
+    if (!tidy) assert.ok(mix.count >= Math.max(por.count, lan.count), `mix ${mix.count} < ${por.count}/${lan.count}`);
+  }
+});
+
+test('panel orientation "mix" combines rows on a drawn zone when that fits more', () => {
+  // 6 m gutter; slope depth chosen so 2 portrait rows leave a strip for one landscape row
+  const pitch = 35, slope = 0.4 * 2 + 2 * 1.762 + 0.02 * 2 + 1.134 + 0.05;
+  const zone = { points: face(180, 6, slope * Math.cos(pitch * Math.PI / 180)), pitch, azimuth: 180 };
+  const base = { setback: 0.4, panelLength: 1.762, panelWidth: 1.134, gap: 0.02, tidy: 0 };
+  const por = S.layoutFace(zone, Object.assign({ orient: 1 }, base));
+  const lan = S.layoutFace(zone, Object.assign({ orient: 2 }, base));
+  const mix = S.layoutFace(zone, Object.assign({ orient: 0 }, base));
+  assert.strictEqual(mix.orientation, 'mixed');
+  assert.ok(mix.count > Math.max(por.count, lan.count), `mix ${mix.count} vs ${por.count}/${lan.count}`);
+  const shapes = panelShapes(mix);
+  assert.ok(shapes.some(p => p.h > p.w) && shapes.some(p => p.w > p.h));
+  // tidy blocks never mix rows
+  const tidyMix = S.layoutFace(zone, Object.assign({}, base, { tidy: 1, orient: 0 }));
+  assert.notStrictEqual(tidyMix.orientation, 'mixed');
+});

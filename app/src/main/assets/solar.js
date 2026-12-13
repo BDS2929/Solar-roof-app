@@ -24,6 +24,12 @@
   /* How household electricity use spreads over the year (UK homes use more in winter). */
   var USE_WEIGHTS = [1.20, 1.10, 1.05, 0.95, 0.90, 0.85, 0.85, 0.85, 0.90, 1.00, 1.10, 1.25];
 
+  /* Shown on the welcome screen and in every PDF report. */
+  var DISCLAIMER = 'My Solar Project is provided in good faith and with the best intent. Its figures are estimates ' +
+    'based on Google roof data, PVGIS sun data and the information you enter, and they may be inaccurate or incomplete. ' +
+    'The developer is not responsible for the outcome of any decision made using it, or for the accuracy of its information. ' +
+    'It is not a quotation: before you buy, ask an MCS-certified installer to survey the roof and confirm the layout, output and price.';
+
   var DEFAULTS = {
     panelWatts: 440,        // W per panel
     panelLength: 1.762,     // m (long side)
@@ -49,6 +55,7 @@
     co2PerKwh: 0.18,        // kg CO2 per kWh of grid electricity displaced (approximate)
     minPanels: 4,           // smallest group worth fitting on a Google roof face
     tidy: 1,                // 1 = tidy rectangular blocks, 0 = squeeze in the most panels
+    orient: 0,              // panel orientation: 0 = mix (best fit), 1 = portrait only, 2 = landscape only
     obstacleGap: 0.2,       // m kept clear around an obstacle area (roof window, chimney)
     dotRadius: 0.3,         // m clear radius around an obstacle dot (vent pipe, aerial)
 
@@ -537,51 +544,68 @@
     }
 
     var tidy = opts.tidy !== false && opts.tidy !== 0;
-    var por = bestSingle(W, L), lan = bestSingle(L, W);
-    // Portrait is the norm on UK roofs; landscape only when it fits clearly more.
-    var pick = !lan || (por && !(lan.n > Math.max(por.n * 1.15, por.n + 1))) ? por : lan;
-    var use = [], orientation = null;
+    // Panel orientation: 1 = portrait (upright) only, 2 = landscape (on its side) only,
+    // anything else = mix: whichever fits the most panels, rows of both kinds allowed.
+    var orient = opts.orient === 1 || opts.orient === 'portrait' ? 1 : (opts.orient === 2 || opts.orient === 'landscape' ? 2 : 0);
+    var por = orient !== 2 ? bestSingle(W, L) : null, lan = orient !== 1 ? bestSingle(L, W) : null;
+
     function place(rows, m, lo, hi) {
+      var out = [];
       rows.forEach(function (r) {
         if (!m && r.r.starts) {
-          r.r.starts.forEach(function (u) { use.push([u, r.v, u + r.w, r.v + r.h]); });
+          r.r.starts.forEach(function (u) { out.push([u, r.v, u + r.w, r.v + r.h]); });
           return;
         }
         var P = r.w + g, n = m || r.n;
         var a = m ? lo : r.r.a, b = m ? hi : r.r.b - (n - 1) * P;
         var u0 = Math.max(a, Math.min(b, cu - (n * P - g) / 2));
-        for (var k = 0; k < n; k++) use.push([u0 + k * P, r.v, u0 + k * P + r.w, r.v + r.h]);
+        for (var k = 0; k < n; k++) out.push([u0 + k * P, r.v, u0 + k * P + r.w, r.v + r.h]);
+      });
+      return out;
+    }
+    // Tidy stepped rows: drop stubby part-rows shorter than 40% of the longest row.
+    function noStubs(rows) {
+      var longest = 0;
+      rows.forEach(function (r) { longest = Math.max(longest, r.n * (r.w + g)); });
+      return rows.filter(function (r) { return r.n * (r.w + g) >= 0.4 * longest - 1e-9; });
+    }
+    // One orientation: the tidy rectangle, else tidy stepped rows, else every row ("Most panels").
+    function single(pk) {
+      var rc = pk.rect;
+      if (tidy && rc && (face.auto || rc.area >= 0.85 * pk.n)) return place(rc.rows, rc.m, rc.lo, rc.hi);
+      return place(tidy ? noStubs(pk.rows) : pk.rows);
+    }
+
+    var chosen = null;
+    if (orient === 0 && tidy) {
+      // Tidy blocks: portrait is the norm on UK roofs; landscape only when it fits clearly more.
+      var pk = !lan || (por && !(lan.n > Math.max(por.n * 1.15, por.n + 1))) ? por : lan;
+      if (pk) chosen = { o: pk === por ? 'portrait' : 'landscape', use: single(pk) };
+    } else {
+      [[por, 'portrait'], [lan, 'landscape']].forEach(function (c) {
+        if (!c[0]) return;
+        var u = single(c[0]);
+        // portrait first, so it wins a tie
+        if (u.length && (!chosen || u.length > chosen.use.length)) chosen = { o: c[1], use: u };
       });
     }
-    if (pick) {
-      orientation = pick.w === W ? 'portrait' : 'landscape';
-      var rc = pick.rect;
-      if (tidy && rc && (face.auto || rc.area >= 0.85 * pick.n)) {
-        place(rc.rows, rc.m, rc.lo, rc.hi);
-      } else if (tidy) {
-        var longest = 0;
-        pick.rows.forEach(function (r) { longest = Math.max(longest, r.n); });
-        place(pick.rows.filter(function (r) { return r.n >= 0.4 * longest; }));
-      } else {
-        var mix = null;
-        if (!face.auto) {
-          var seenV = {};
-          starts(L + g, L).concat(starts(W + g, W)).forEach(function (v0) {
-            var k = Math.round(v0 * 1000);
-            if (seenV[k]) return;
-            seenV[k] = true;
-            var m = mixedFrom(v0);
-            if (m.n && (!mix || m.n > mix.n)) mix = m;
-          });
-        }
-        if (mix && mix.n > pick.n) {
-          place(mix.rows);
-          var kinds = {};
-          mix.rows.forEach(function (r) { kinds[r.w === W ? 'portrait' : 'landscape'] = true; });
-          orientation = Object.keys(kinds).length > 1 ? 'mixed' : Object.keys(kinds)[0];
-        } else place(pick.rows);
+    if (orient === 0 && !tidy && chosen && !face.auto) {
+      // Most panels on a drawn zone: rows of both kinds, e.g. portrait rows plus a landscape row in the strip left at the top.
+      var mix = null, seenV = {};
+      starts(L + g, L).concat(starts(W + g, W)).forEach(function (v0) {
+        var k = Math.round(v0 * 1000);
+        if (seenV[k]) return;
+        seenV[k] = true;
+        var m = mixedFrom(v0);
+        if (m.n && (!mix || m.n > mix.n)) mix = m;
+      });
+      if (mix && mix.n > chosen.use.length) {
+        var kinds = {};
+        mix.rows.forEach(function (r) { kinds[r.w === W ? 'portrait' : 'landscape'] = true; });
+        chosen = { o: Object.keys(kinds).length > 1 ? 'mixed' : Object.keys(kinds)[0], use: place(mix.rows) };
       }
     }
+    var use = chosen ? chosen.use : [], orientation = chosen ? chosen.o : null;
     if (!use.length) orientation = null;
 
     function back(u, v) {
@@ -1467,6 +1491,7 @@
     bestOrientation: bestOrientation,
     orientationFactor: orientationFactor,
     monthlyShape: monthlyShape,
+    DISCLAIMER: DISCLAIMER,
     parseBuildingInsights: parseBuildingInsights,
     googlePanelOutline: googlePanelOutline,
     googleFaces: googleFaces,

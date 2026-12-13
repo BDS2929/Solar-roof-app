@@ -478,7 +478,7 @@
   function resetAnalysis() {
     clearLayer('pick'); clearLayer('draw'); clearLayer('faces'); clearLayer('clip');
     state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0;
-    state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face';
+    state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face'; state.paidPlace = null;
   }
 
   /* ------------------------------------------------------------------ Google Solar API */
@@ -1701,6 +1701,7 @@
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
       '<button class="btn block" id="adjust" style="margin-top:10px">Adjust the zone: move, add or delete corners</button>' +
+      orientChoice(f) +
       layoutChoice(f) +
       shapeSection(f) +
       obstacleSection(f) +
@@ -1741,6 +1742,9 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
       b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });
     });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-orient]'), function (b) {
+      b.addEventListener('click', function () { f.orient = +b.getAttribute('data-orient'); refreshFace(); });
+    });
     Array.prototype.forEach.call(document.querySelectorAll('[data-tidy]'), function (b) {
       b.addEventListener('click', function () { f.tidy = +b.getAttribute('data-tidy'); refreshFace(); });
     });
@@ -1780,7 +1784,11 @@
     });
   }
 
+  /* Panel orientation choices: value, short name, long name. */
+  var ORIENTS = [[1, 'Portrait', 'Portrait (upright) only'], [2, 'Landscape', 'Landscape (on its side) only'], [0, 'Mix', 'Mix: best fit']];
+
   function zoneGap(f) { return f.setback != null ? f.setback : settings.setback; }
+  function zoneOrient(f) { return f.orient != null ? f.orient : (+settings.orient || 0); }
   function zoneTidy(f) { return f.tidy != null ? f.tidy : settings.tidy; }
 
   /* Layout options for one zone: its own edge gap and layout style override the settings. */
@@ -1788,7 +1796,19 @@
     var o = Object.assign({}, base || settings, { clip: state.clip });
     if (f.setback != null) o.setback = f.setback;
     if (f.tidy != null) o.tidy = f.tidy;
+    if (f.orient != null) o.orient = f.orient;
     return o;
+  }
+
+  /* Portrait, landscape or a mix for this zone, with the panels each one fits. */
+  function orientChoice(f) {
+    var cur = zoneOrient(f);
+    return '<h3>Panel orientation</h3><div class="chips">' + ORIENTS.map(function (o) {
+      var n = S.layoutFace(f, zoneOpts(Object.assign({}, f, { orient: o[0] }))).count;
+      return '<button class="chip' + (cur === o[0] ? ' on' : '') + '" data-orient="' + o[0] + '">' + o[1] + ' · ' + n + '</button>';
+    }).join('') + '</div>' +
+      '<p class="muted small">Portrait panels stand upright, landscape panels lie on their side. Mix picks the better one' +
+      (f.auto ? '' : ', and with the Most panels layout it can combine rows of both') + '.</p>';
   }
 
   /* Shows how many panels each layout style fits in this zone, so the choice is easy. */
@@ -1953,6 +1973,7 @@
       on('newSearch', 'click', newSearch);
       return;
     }
+    if (!resultsUnlocked()) { showPaywall(); return; }
     state.mode = 'results';
     var n = Math.max(1, Math.min(state.n || list.length, list.length));
     state.n = n;
@@ -1991,7 +2012,9 @@
     var pvPending = Object.keys(state.pvgisBusy).length > 0;
     var maxN = list.length;
 
+    var rec = placeRecord(wallet());
     var html =
+      (rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + PRICES.report + '.</div>' : '') +
       '<div class="seg" style="margin-bottom:10px"><button id="viewRoof" class="on">Satellite</button><button id="viewPhoto">Photo</button></div>' +
       '<div class="stats">' +
       '<div class="stat sun"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span></div>' +
@@ -2051,7 +2074,7 @@
       '<p class="muted small">Money figures use the ' + method + ' estimate.' +
       (state.google ? ' Google imagery: ' + esc(state.google.imageryQuality || '') + (state.google.imageryDate ? ', ' + state.google.imageryDate : '') + '.' : '') + '</p>' +
 
-      '<button class="btn primary block" id="pdfReport" style="margin-top:12px">Create a PDF report</button>' +
+      '<button class="btn primary block" id="pdfReport" style="margin-top:12px">' + (reportUnlocked() ? 'Create a PDF report' : 'Add the PDF report · ' + PRICES.report) + '</button>' +
       '<div class="row" style="margin-top:8px">' +
       '<button class="btn grow" id="another">Add a zone</button>' +
       '<button class="btn grow" id="newSearch">New search</button>' +
@@ -2099,7 +2122,7 @@
     state.lastSum = { n: n, kwp: kwp, fin: fin };
     state.reportData = { n: n, kwp: kwp, fin: fin, faceRows: faceRows, method: method, mo: mo, gen: gen, co2Factor: co2Factor };
     on('viewPhoto', 'click', function () { openReportPhoto(state.lastSum); });
-    on('pdfReport', 'click', showReportForm);
+    on('pdfReport', 'click', function () { if (reportUnlocked()) showReportForm(); else showReportOffer(); });
     on('alignBtn', 'click', showAlign);
     on('clipBtn', 'click', startClip);
     on('clipClear', 'click', clearClip);
@@ -2313,6 +2336,161 @@
       '<span><i style="background:#4DD4FF;height:3px"></i>your use</span></div>';
   }
 
+  /* ------------------------------------------------------------------ welcome and disclaimer */
+
+  /* Shown when the app opens until "Don't show this again" is ticked; also from Settings. */
+  function showWelcome() {
+    var hidden = getPref('welcomeHide') === '1';
+    $('overlay').hidden = false;
+    $('overlayBody').innerHTML =
+      '<div class="row" style="gap:12px;align-items:center">' + logo(52) + '<div class="grow"><div class="muted small">Welcome to</div><h2 style="margin:2px 0 0">My Solar Project</h2></div></div>' +
+      '<p>Find out how many solar panels fit on your roof, what they could produce and what they could save you.</p>' +
+      '<div class="card" style="padding:8px 12px">' +
+      '<p style="margin:6px 0"><b>1.</b> Tap your house on the map, or search for the address.</p>' +
+      '<p style="margin:6px 0"><b>2.</b> Let Google measure the roof, or draw it yourself on the map or on a photo.</p>' +
+      '<p style="margin:6px 0"><b>3.</b> See the panels, output, savings, payback and battery options, and save a PDF report.</p>' +
+      '</div>' +
+      '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + PRICES.result +
+      ', or ' + PRICES.bundle + ' with the PDF report.</div>' +
+      '<h3>Disclaimer</h3>' +
+      '<div class="notice warn" id="welcomeDisc">' + esc(S.DISCLAIMER) + '</div>' +
+      '<label class="f" style="display:flex;gap:10px;align-items:center;margin-top:14px"><input type="checkbox" id="welcomeHide" style="width:auto"' + (hidden ? ' checked' : '') + '>' +
+      '<span style="margin:0">Don\'t show this again</span></label>' +
+      '<button class="btn primary block" id="welcomeOk">I understand, continue</button>';
+    $('overlay').scrollTop = 0;
+    on('welcomeOk', 'click', function () {
+      setPref('welcomeHide', $('welcomeHide').checked ? '1' : '0');
+      $('overlay').hidden = true;
+    });
+  }
+
+  /* ------------------------------------------------------------------ results: first one free, then paid */
+
+  var PRICES = { result: '50p', bundle: '75p', report: '25p' };
+  // Until Google Play Billing is added, every purchase is a test purchase: nothing is charged.
+  var TEST_PURCHASES = true;
+
+  /* What has been unlocked on this phone: free results left, and each roof paid for. */
+  function wallet() {
+    var w = null;
+    try { w = JSON.parse(getPref('purchases') || 'null'); } catch (e) { w = null; }
+    if (!w || typeof w !== 'object') w = { free: 1, places: [] };
+    if (!Array.isArray(w.places)) w.places = [];
+    if (typeof w.free !== 'number') w.free = 0;
+    return w;
+  }
+  function saveWallet(w) { setPref('purchases', JSON.stringify(w)); }
+
+  /* Where the current design is: Google's building centre, else the middle of the drawn zones. */
+  function placeHere() {
+    if (state.google && state.google.center) return state.google.center;
+    var la = 0, ln = 0, k = 0;
+    state.faces.forEach(function (f) { (f.points || []).forEach(function (p) { la += p.lat; ln += p.lng; k++; }); });
+    if (k) return { lat: la / k, lng: ln / k };
+    return state.pick || null;
+  }
+  function metresApart(a, b) {
+    var q = S.projection(a.lat, a.lng).toXY(b);
+    return Math.sqrt(q.x * q.x + q.y * q.y);
+  }
+
+  /* The unlocked roof this design belongs to: the one unlocked in this design, or one within 15 m. */
+  function placeRecord(w) {
+    if (state.paidPlace) {
+      var hit = w.places.filter(function (p) { return p.id === state.paidPlace; })[0];
+      if (hit) return hit;
+    }
+    var here = placeHere();
+    if (!here) return null;
+    var best = null, bd = 15;
+    w.places.forEach(function (p) { var d = metresApart(p, here); if (d <= bd) { bd = d; best = p; } });
+    if (best) state.paidPlace = best.id;
+    return best;
+  }
+
+  /* kind: 'free' or 'result' (results), 'bundle' (results + PDF), 'report' (PDF for an unlocked roof). */
+  function unlock(kind) {
+    var w = wallet(), rec = placeRecord(w);
+    if (!rec && kind !== 'report') {
+      var here = placeHere() || { lat: 0, lng: 0 };
+      rec = { id: 'r' + Date.now().toString(36), lat: +here.lat.toFixed(6), lng: +here.lng.toFixed(6),
+        label: state.address || state.addressFound || '', how: kind, report: 0, date: new Date().toISOString().slice(0, 10) };
+      w.places.push(rec);
+      if (kind === 'free') w.free = Math.max(0, w.free - 1);
+    }
+    if (rec && (kind === 'bundle' || kind === 'report')) rec.report = 1;
+    saveWallet(w);
+    if (rec) state.paidPlace = rec.id;
+    return rec;
+  }
+
+  /* May this roof's results be shown? The free result is used automatically on the first roof. */
+  function resultsUnlocked() {
+    var w = wallet();
+    if (placeRecord(w)) return true;
+    if (w.free > 0) { unlock('free'); toast('Your first result is free', 3500); return true; }
+    return false;
+  }
+  function reportUnlocked() { var rec = placeRecord(wallet()); return !!(rec && rec.report); }
+
+  /* Buys one of the products, then carries on. Google Play Billing will plug in here. */
+  function buy(kind, then) {
+    if (TEST_PURCHASES) {
+      unlock(kind);
+      toast('Test purchase, no money taken (' + PRICES[kind] + ')', 3500);
+      then();
+    }
+  }
+
+  function testNotice() {
+    return TEST_PURCHASES ? '<div class="notice" style="margin-top:10px">Test version: no money is taken. Real payments come with the Google Play version.</div>' : '';
+  }
+
+  /* In place of the results when this roof isn't unlocked yet. */
+  function showPaywall() {
+    state.mode = 'paywall';
+    var n = panelList().list.length;
+    sheet(
+      '<h2>Your roof is ready</h2>' +
+      ((state.address || state.addressFound) ? '<p class="muted small">' + esc(state.address || state.addressFound) + '</p>' : '') +
+      '<div class="stats"><div class="stat sun"><b>' + n + '</b><span>panels fit · up to ' + fmt(n * settings.panelWatts / 1000, 1) + ' kWp</span></div></div>' +
+      '<p>Unlock the results for this roof: the best number of panels, output a year, savings and payback, battery and car charging, month by month.</p>' +
+      '<button class="btn primary block" data-buy="bundle">Results + PDF report · ' + PRICES.bundle + '</button>' +
+      '<button class="btn block" data-buy="result" style="margin-top:8px">Results only · ' + PRICES.result + '</button>' +
+      testNotice() +
+      '<p class="muted small">Pay once per roof, then change the design as often as you like.</p>' +
+      '<div class="row" style="margin-top:8px"><button class="btn grow" id="another">Add a zone</button><button class="btn grow" id="newSearch">New search</button></div>'
+    );
+    Array.prototype.forEach.call(document.querySelectorAll('[data-buy]'), function (b) {
+      b.addEventListener('click', function () { buy(b.getAttribute('data-buy'), function () { showResults(); }); });
+    });
+    on('another', 'click', startTraceAnother);
+    on('newSearch', 'click', newSearch);
+  }
+
+  /* The PDF report for a roof unlocked without it. */
+  function showReportOffer() {
+    $('overlay').hidden = false;
+    $('overlayBody').innerHTML =
+      '<div class="row"><h2 class="grow">PDF report</h2><button class="btn" id="roClose">Close</button></div>' +
+      '<p>A two-page PDF of this design to keep or send to installers: the key figures, the roof from above and on your photo, each zone, month-by-month output, money, battery and the assumptions.</p>' +
+      '<button class="btn primary block" id="roBuy">Add the PDF report · ' + PRICES.report + '</button>' +
+      testNotice();
+    $('overlay').scrollTop = 0;
+    on('roClose', 'click', function () { $('overlay').hidden = true; });
+    on('roBuy', 'click', function () {
+      buy('report', function () { showResults({ keepScroll: true }); showReportForm(); });
+    });
+  }
+
+  function purchasesSummary() {
+    var w = wallet(), withPdf = w.places.filter(function (p) { return p.report; }).length;
+    return '<h3>Results and reports</h3>' +
+      '<p class="muted small">Free results left: ' + w.free + '. Roofs unlocked: ' + w.places.length + (w.places.length ? ' (' + withPdf + ' with the PDF report)' : '') + '.' +
+      (TEST_PURCHASES ? ' Test version: purchases are free.' : '') + '</p>' +
+      (TEST_PURCHASES ? '<button class="btn block ghost" id="setResetBuy">Reset test purchases and the free result</button>' : '');
+  }
+
   function newSearch() {
     resetAnalysis();
     state.mode = 'idle';
@@ -2334,7 +2512,8 @@
       ['setback', 'Gap from roof edges (m)', 0.05],
       ['obstacleGap', 'Gap round obstacle areas (m)', 0.05],
       ['minPanels', 'Smallest group in a Google zone', 1],
-      ['tidy', 'Layout style', 'tidy']
+      ['tidy', 'Layout style', 'tidy'],
+      ['orient', 'Panel orientation', 'orient']
     ]],
     ['Costs', [
       ['fixedCost', 'Fixed cost: scaffold, inverter, labour (£)', 50],
@@ -2363,6 +2542,10 @@
           html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' +
             '<option value="1"' + (settings.tidy ? ' selected' : '') + '>Tidy blocks</option>' +
             '<option value="0"' + (!settings.tidy ? ' selected' : '') + '>Most panels</option></select></label>';
+        } else if (f[2] === 'orient') {
+          html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' + ORIENTS.map(function (o) {
+            return '<option value="' + o[0] + '"' + ((+settings.orient || 0) === o[0] ? ' selected' : '') + '>' + o[2] + '</option>';
+          }).join('') + '</select></label>';
         } else if (f[2] === 'select') {
           var opts = [[0.35, 'Rarely'], [0.5, 'Sometimes'], [0.65, 'Mostly']];
           html += '<label class="f"><span>' + f[1] + '</span><select id="s_' + f[0] + '">' + opts.map(function (o) {
@@ -2374,6 +2557,8 @@
       });
       html += '</div>';
     });
+    html += purchasesSummary() +
+      '<button class="btn block" id="setAbout" style="margin-top:8px">About and disclaimer</button>';
     html += '<p class="muted small">Defaults: Ofgem price cap for Jan–Mar 2027 (32.69p), a typical no-strings export rate (13p), Ofgem typical use (2,700 kWh) and 2026 MCS install prices (about £1,600 per kWp for a 4 kWp system). Battery: £900 + £420 per kWh installed with the panels (about £3,000 for 5 kWh), replaced after 12 years at 60% of today\'s price.</p>' +
       '<button class="btn primary block" id="setSave">Save</button>' +
       '<button class="btn block ghost" id="setReset">Reset to defaults</button>' +
@@ -2384,6 +2569,13 @@
       (native && native.checkUpdate ? '<p class="muted small">The app looks for a new version each time it opens.</p><button class="btn block" id="setUpdate">Check for updates now</button>' : '');
     $('overlayBody').innerHTML = html;
     on('setUpdate', 'click', function () { native.checkUpdate(); });
+    on('setAbout', 'click', showWelcome);
+    on('setResetBuy', 'click', function () {
+      saveWallet({ free: 1, places: [] });
+      state.paidPlace = null;
+      toast('Test purchases cleared: the next roof uses the free result');
+      showSettings();
+    });
     $('overlay').scrollTop = 0;
     on('setClose', 'click', closeSettings);
     on('setSave', 'click', function () {
@@ -2499,7 +2691,7 @@
     if (!changed) return;
     yieldCache = {};
     if (state.faces.length) relayoutAll();
-    if (state.mode === 'results') { state.n = recommendedN(); showResults(); fetchPvgisForCurrent(); }
+    if (state.mode === 'results' || state.mode === 'paywall') { state.n = recommendedN(); showResults(); fetchPvgisForCurrent(); }
     else if (state.mode === 'face') showFaceEditor();
   }
 
@@ -2522,7 +2714,7 @@
       return true;
     }
     if (state.mode === 'face' || state.mode === 'align') { backToResults(); return true; }
-    if (state.mode === 'results' || state.mode === 'picked') { newSearch(); return true; }
+    if (state.mode === 'results' || state.mode === 'picked' || state.mode === 'paywall') { newSearch(); return true; }
     return false;
   };
 
@@ -2538,4 +2730,6 @@
     try { initMap(); } catch (e) { mapProblem('The built-in map could not start: ' + e.message); }
   } else if (!key) showSetup(null);
   else loadMaps(key);
+
+  if (getPref('welcomeHide') !== '1' && $('overlay').hidden) showWelcome();
 })();

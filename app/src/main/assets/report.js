@@ -278,18 +278,22 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
       [P(65.28, 56.17), P(68.40, 59.00), P(64.60, 62.60), P(61.48, 59.77)]].forEach(function (c) { pdf.poly(c, { fill: '#FACC15' }); });
   }
 
+  var DISC_FALLBACK = 'This report is an estimate, provided in good faith. It is not a quotation.';
+  function discText() { return (window.Solar && window.Solar.DISCLAIMER) || DISC_FALLBACK; }
+  function discLines(pdf) { return pdf.wrap(discText(), W - 2 * M - 24, 8.5, false); }
+  function disclaimerHeight(pdf) { return discLines(pdf).length * 11.5 + 34; }
+  /* The disclaimer box: same words as the app's welcome screen. Returns the y below it. */
   function disclaimer(pdf, y) {
-    var disc = 'This report is an estimate to help you decide, based on satellite and sun data and the settings in the app. ' +
-      'It is not a quotation. Ask an accredited installer (MCS in the UK) to survey the roof, check its structure and shading, ' +
-      'and confirm the layout, output and price before you buy.';
-    var lines = pdf.wrap(disc, W - 2 * M - 24, 8.5, false);
-    pdf.rect(M, y + 6, W - 2 * M, lines.length * 11.5 + 16, { fill: '#FFF6E5', r: 6 });
-    pdf.para(disc, M + 12, y + 22, W - 2 * M - 24, { size: 8.5, color: '#6B4E12', lead: 11.5 });
+    var h = disclaimerHeight(pdf);
+    pdf.rect(M, y + 6, W - 2 * M, h, { fill: '#FFF6E5', r: 6 });
+    pdf.text('Disclaimer', M + 12, y + 22, { size: 9, bold: true, color: '#6B4E12' });
+    pdf.para(discText(), M + 12, y + 37, W - 2 * M - 24, { size: 8.5, color: '#6B4E12', lead: 11.5 });
+    return y + 6 + h;
   }
 
   function footer(pdf, i, n) {
     pdf.line(M, H - 34, W - M, H - 34, { color: LINE, lw: 0.6 });
-    pdf.text('My Solar Project · an estimate to guide your decision, not a quotation', M, H - 22, { size: 7.5, color: GREY });
+    pdf.text('My Solar Project · provided in good faith · an estimate, not a quotation', M, H - 22, { size: 7.5, color: GREY });
     pdf.text('Page ' + i + ' of ' + n, W - M, H - 22, { size: 7.5, color: GREY, align: 'right' });
   }
 
@@ -359,9 +363,9 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
       y += 17;
     });
 
-    // the "estimate, not a quotation" note fits under the zones on page 1 on most roofs
+    // the disclaimer goes under the zones on page 1 when it fits, otherwise at the end
     var discDone = false;
-    if (y < H - 110) { disclaimer(pdf, y + 8); discDone = true; }
+    if (y + 8 + 6 + disclaimerHeight(pdf) < H - 44) { disclaimer(pdf, y + 8); discDone = true; }
 
     // page 2: months, money, battery, use, method
     pdf.addPage();
@@ -396,7 +400,7 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
       y = heading(pdf, 'Notes', y + 6);
       y = pdf.para(d.notes, M, y, W - 2 * M, { size: 9.5 }) + 4;
     }
-    if (!discDone && y > H - 100) { pdf.addPage(); y = 60; }
+    if (!discDone && y + 6 + disclaimerHeight(pdf) > H - 44) { pdf.addPage(); y = 60; }
     if (!discDone) disclaimer(pdf, y);
 
     var n = pdf.pages.length;
