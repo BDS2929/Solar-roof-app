@@ -720,3 +720,15 @@ test('fewer panels: the one sticking out of the block goes first, then whole col
   assert.deepStrictEqual(shape(7), [4, 3], 'then the ridge-side panel of an end column');
   assert.deepStrictEqual(shape(6), [3, 3], 'then the rest of that column');
 });
+
+test('your own battery size: same figures as a suggested size when equal, and they follow the size', () => {
+  const opts = S.batteryOptions(G35, 3.5, {});
+  const same = S.batteryFigures(G35, 3.5, { batteryKwh: 0 }, opts.home.kwh, opts.base);
+  assert.strictEqual(Math.round(same.yearlySaving), Math.round(opts.home.yearlySaving));
+  assert.strictEqual(Math.round(same.cost), Math.round(opts.home.cost));
+  const small = S.batteryFigures(G35, 3.5, { batteryKwh: 0 }, 2, opts.base);
+  const big = S.batteryFigures(G35, 3.5, { batteryKwh: 0 }, 15, opts.base);
+  assert.ok(big.cost > small.cost, 'a bigger battery costs more');
+  assert.ok(big.selfUseAfter >= small.selfUseAfter, 'and keeps at least as much solar at home');
+  assert.ok(big.kwh === 15 && small.kwh === 2);
+});

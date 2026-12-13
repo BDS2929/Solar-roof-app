@@ -2241,6 +2241,15 @@
         showResults({ keepScroll: true });
       });
     });
+    function setCustomBattery(v) {
+      setPref('batteryCustom', String(v));
+      state.batteryChoice = 'custom';
+      showResults({ keepScroll: true, keepCollapsed: true });
+    }
+    on('bMinus', 'click', function () { setCustomBattery(batteryStep(+$('bMinus').getAttribute('data-kwh'), -1)); });
+    on('bPlus', 'click', function () { setCustomBattery(batteryStep(+$('bPlus').getAttribute('data-kwh'), 1)); });
+    on('bSlider', 'input', function () { $('bVal').textContent = fmt(+$('bSlider').value, 1) + ' kWh'; });
+    on('bSlider', 'change', function () { setCustomBattery(+$('bSlider').value); });
     on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
     Array.prototype.forEach.call(document.querySelectorAll('#sheet [data-level]'), function (b) {
       b.addEventListener('click', function () { setLevel(b.getAttribute('data-level')); });
@@ -2367,10 +2376,30 @@
 
   /* Three battery sizes: for the house, for the house and car, and the most the panels can fill. */
   var batteryMemo = { key: '', value: null };
+  /* The user's own battery size (kWh, 1 to 40), kept between visits; starts at the size suggested for the house. */
+  var customMemo = { key: '', value: null };
+  function customBatteryKwh(o) {
+    var v = parseFloat(getPref('batteryCustom'));
+    if (isFinite(v) && v >= 1) return Math.min(40, v);
+    if (settings.batteryKwh >= 1) return Math.min(40, settings.batteryKwh);
+    return o && o.home ? o.home.kwh : 5;
+  }
+  /* Half a kWh at a time up to 10 kWh, then whole kWh. */
+  function batteryStep(kwh, dir) {
+    var v = dir > 0 ? (kwh < 10 ? Math.floor(kwh * 2 + 1e-9) / 2 + 0.5 : Math.floor(kwh + 1e-9) + 1)
+                    : (kwh <= 10 ? Math.ceil(kwh * 2 - 1e-9) / 2 - 0.5 : Math.ceil(kwh - 1e-9) - 1);
+    return Math.max(1, Math.min(40, v));
+  }
+
   function batteryCard(gen, kwp, mo) {
     var key = JSON.stringify([gen.map(function (x) { return Math.round(x); }), kwp, settings, mo.lat, mo.lng, shapeCache.key]);
     if (batteryMemo.key !== key) batteryMemo = { key: key, value: S.batteryOptions(gen, kwp, mo) };
     var o = batteryMemo.value;
+    var cKwh = customBatteryKwh(o);
+    if (customMemo.key !== key + '|' + cKwh) {
+      customMemo = { key: key + '|' + cKwh, value: S.batteryFigures(gen, kwp, Object.assign({}, mo, { batteryKwh: 0 }), cKwh, o.base) };
+    }
+    var custom = customMemo.value;
     var choice = state.batteryChoice || (o.car ? 'car' : 'home');
     if (choice === 'car' && !o.car) choice = 'home';
     if (choice === 'max' && !o.max) choice = 'home';
@@ -2378,18 +2407,30 @@
     function tile(id, label, b) {
       var on = id === choice;
       if (!b) return '<button class="tile off" data-bchoice="' + id + '"><span>' + label + '</span><b>+</b><em>add your car</em></button>';
-      return '<button class="tile' + (on ? ' on' : '') + '" data-bchoice="' + id + '"><span>' + label + '</span><b>' + fmt(b.kwh, 1) + ' kWh</b><em>' + money(b.cost) + '</em></button>';
+      return '<button class="tile' + (on ? ' on' : '') + '" data-bchoice="' + id + '"><span>' + label + '</span><b>' + fmt(b.kwh, 1) + ' kWh</b><em>' + money(b.cost) + '</em>' +
+        (id === 'custom' ? '<i class="edit">±</i>' : '') + '</button>';
     }
-    var b = o[choice];
+    var b = choice === 'custom' ? custom : o[choice];
     var why = {
       home: 'Sized for the house alone: filled by spare solar in the day and emptied each evening' + (settings.offPeak && settings.gridCharge !== 0 ? ', or topped up at the night rate' : '') + '.',
       car: 'Sized with the car\'s charging included' + (settings.carFromBattery ? '' : ' (but the battery is set not to charge the car)') + '.',
       max: 'The most these panels can fill: the spare solar on a sunny ' + (o.max ? S.MONTHS[o.max.month] : '') +
         ' day after running the house. A bigger battery would never be filled by the panels.' +
-        (o.max && o.max.kwh >= 40 ? ' Shown at 40 kWh, about the largest home batteries; the panels could fill more.' : '')
+        (o.max && o.max.kwh >= 40 ? ' Shown at 40 kWh, about the largest home batteries; the panels could fill more.' : ''),
+      custom: 'Your own size: every figure below is worked out for a ' + fmt(cKwh, 1) + ' kWh battery.' +
+        (o.max && cKwh > o.max.kwh + 0.01 && o.max.kwh < 40 ? ' The panels can fill at most about ' + fmt(o.max.kwh, 1) + ' kWh on a sunny day' +
+          (settings.offPeak && settings.gridCharge !== 0 ? ', the rest only from the night rate.' : ', so the rest would not be used.') : '') +
+        (o.home && Math.abs(cKwh - o.home.kwh) > 0.01 ? ' Suggested for the house: ' + fmt(o.home.kwh, 1) + ' kWh.' : '')
     }[choice];
+    var four = advancedLevel();
     var html = '<h3>Battery</h3>' + (advancedLevel() ? tariffBox() : '') +
-      '<div class="tiles">' + tile('home', 'Home use', o.home) + (advancedLevel() ? tile('car', 'Home + car', o.car) : '') + tile('max', 'Max capacity', o.max) + '</div>' +
+      '<div class="tiles' + (four ? ' four' : '') + '">' + tile('home', 'Home use', o.home) + (four ? tile('car', 'Home + car', o.car) : '') + tile('max', 'Max capacity', o.max) + tile('custom', 'Your size', custom) + '</div>' +
+      (choice === 'custom' ? '<div class="stepper">' +
+        '<button id="bMinus" data-kwh="' + cKwh + '" aria-label="Smaller battery"' + (cKwh <= 1 ? ' disabled' : '') + '>−</button>' +
+        '<div class="mid"><b id="bVal">' + fmt(cKwh, 1) + ' kWh</b><span>' + money(custom.cost) + ' installed</span></div>' +
+        '<button id="bPlus" data-kwh="' + cKwh + '" aria-label="Bigger battery"' + (cKwh >= 40 ? ' disabled' : '') + '>+</button></div>' +
+        '<input type="range" id="bSlider" min="1" max="40" step="0.5" value="' + cKwh + '" aria-label="Battery size">' +
+        '<div class="slider-head" style="margin:-4px 0 6px"><span class="muted small">1 kWh</span><span class="muted small">40 kWh</span></div>' : '') +
       '<p class="muted small" style="margin-top:0">' + why + '</p>';
     if (!b) return html;
     if (b.gain < 0) {
