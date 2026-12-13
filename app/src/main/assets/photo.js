@@ -272,7 +272,8 @@
 
   /* Cell lines on a panel (6 across the short side, 10 along the long side), drawn in perspective.
      toImg maps a lat/lng on the roof to photo pixels (null if behind the camera). */
-  function drawCells(g, pn, face, toImg) {
+  function drawCells(g, pn, face, toImg, scr) {
+    scr = scr || toScreen;
     var c = pn.corners, cosP = Math.cos((face.pitch || 0) * Math.PI / 180), pr = S.projection(c[0].lat, c[0].lng);
     var p0 = pr.toXY(c[0]), p1 = pr.toXY(c[1]), p3 = pr.toXY(c[3]);
     var e1 = Math.sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
@@ -281,8 +282,8 @@
     function at(sv, tv) { return toImg(pr.toLL({ x: p0.x + sv * (p1.x - p0.x) + tv * (p3.x - p0.x), y: p0.y + sv * (p1.y - p0.y) + tv * (p3.y - p0.y) })); }
     g.beginPath();
     var k, a, b;
-    for (k = 1; k < ns; k++) { a = at(k / ns, 0); b = at(k / ns, 1); if (a && b) { var sa = toScreen(a), sb = toScreen(b); g.moveTo(sa.x, sa.y); g.lineTo(sb.x, sb.y); } }
-    for (k = 1; k < nt; k++) { a = at(0, k / nt); b = at(1, k / nt); if (a && b) { var ta = toScreen(a), tb = toScreen(b); g.moveTo(ta.x, ta.y); g.lineTo(tb.x, tb.y); } }
+    for (k = 1; k < ns; k++) { a = at(k / ns, 0); b = at(k / ns, 1); if (a && b) { var sa = scr(a), sb = scr(b); g.moveTo(sa.x, sa.y); g.lineTo(sb.x, sb.y); } }
+    for (k = 1; k < nt; k++) { a = at(0, k / nt); b = at(1, k / nt); if (a && b) { var ta = scr(a), tb = scr(b); g.moveTo(ta.x, ta.y); g.lineTo(tb.x, tb.y); } }
     g.lineWidth = 0.7; g.strokeStyle = 'rgba(150,175,230,0.22)'; g.stroke();
   }
 
@@ -361,6 +362,30 @@
     dom.root.hidden = false;
     if (window.NativeMaps && window.NativeMaps.reportUi) window.NativeMaps.reportUi();
     requestAnimationFrame(function () { sizeCanvas(); fitView(); render(); panel(); });
+  }
+
+  /* The design on one photo, as a picture for the PDF report: the chosen panels only. */
+  function renderDesign(group, maxW) {
+    var src = group.canvas, k = Math.min(1, maxW / src.width);
+    var c = document.createElement('canvas');
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    var g = c.getContext('2d');
+    g.drawImage(src, 0, 0, c.width, c.height);
+    var scr = function (q) { return { x: q.x * k, y: q.y * k }; };
+    group.faces.forEach(function (z) {
+      var f = z.face, toImg = function (ll) { return faceToImg(f, ll); };
+      if (!f.photo || !f.photo.fit || !f.layout) return;
+      f.layout.panels.forEach(function (pn, i) {
+        if (!z.chosen[i]) return;
+        var q = [];
+        for (var j = 0; j < 4; j++) { var m = toImg(pn.corners[j]); if (!m) return; q.push(scr(m)); }
+        var shape = function () { g.beginPath(); q.forEach(function (p, j2) { if (j2) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y); }); g.closePath(); };
+        shape(); g.fillStyle = 'rgba(16,24,48,0.92)'; g.fill();
+        drawCells(g, pn, f, toImg, scr);
+        shape(); g.lineWidth = Math.max(1, 1.4 * k * 2); g.strokeStyle = 'rgba(214,222,236,0.95)'; g.stroke();
+      });
+    });
+    return c;
   }
 
   /* Closes without going back anywhere (the caller decides). */
@@ -883,6 +908,7 @@
   window.RoofPhoto = {
     open: open,
     openReport: openReport,
+    renderDesign: renderDesign,
     attach: attach,
     refitFace: refitFace,
     close: close,

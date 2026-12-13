@@ -434,13 +434,15 @@
   function pick(p, label) {
     resetAnalysis();
     state.pick = { lat: p.lat, lng: p.lng, label: label };
+    state.address = label || '';
     state.mode = 'picked';
+    lookUpAddress(p);
     layers.pick.push(new gm.Circle({
       map: map, center: ll(p), radius: 1.2, strokeColor: '#FFFFFF', strokeWeight: 3, fillColor: '#FFB020', fillOpacity: 1, clickable: false
     }));
     sheet(
       '<h2>Check this roof</h2>' +
-      '<p class="muted small">' + (label ? esc(label) : fmt(p.lat, 5) + ', ' + fmt(p.lng, 5)) + '</p>' +
+      '<p class="muted small" id="pickAddr">' + (label ? esc(label) : 'Finding the address… (' + fmt(p.lat, 5) + ', ' + fmt(p.lng, 5) + ')') + '</p>' +
       '<button class="btn primary block" id="goGoogle">Analyse with Google satellite data</button>' +
       '<div class="row"><button class="btn grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
       '<p class="muted small" style="margin-top:10px">Google measures each slope of the roof, its pitch and shading from 3D imagery. Or draw each slope yourself, on the satellite map or on a photo of the roof from the street or garden; either way the zone is placed on both, so you see the panels on the map and on your photo.</p>'
@@ -448,6 +450,22 @@
     on('goGoogle', 'click', analyseGoogle);
     on('goManual', 'click', startTrace);
     on('goPhoto', 'click', startFromPhoto);
+  }
+
+  /* The address of the house tapped, from the phone's geocoder (the search text is kept if there was one). */
+  function lookUpAddress(p) {
+    var at = state.pick;
+    nativeCall('reverseGeocode', JSON.stringify({ lat: p.lat, lng: p.lng })).then(function (json) {
+      var r = JSON.parse(json);
+      if (state.pick !== at) return;
+      state.addressFound = r.label;
+      if (!at.label) state.address = r.label;
+      var el = $('pickAddr');
+      if (el && !at.label) el.textContent = r.label;
+    }).catch(function () {
+      var el = $('pickAddr');
+      if (el && !at.label && state.pick === at) el.textContent = fmt(p.lat, 5) + ', ' + fmt(p.lng, 5) + ' (no address found)';
+    });
   }
 
   function resetAnalysis() {
@@ -1271,8 +1289,23 @@
   /* The chosen panels drawn on the roof photos, one view per photo (zones on the same photo together). */
   function openReportPhoto(sum) {
     if (!window.RoofPhoto) return;
+    var groups = photoGroups();
+    if (!groups.length) { noPhotoYet(); return; }
+    var summary = sum ? '<div class="stats" style="margin:0">' +
+      '<div class="stat sun"><b>' + sum.n + '</b><span>panels · ' + fmt(sum.kwp, 1) + ' kWp</span></div>' +
+      '<div class="stat"><b>' + fmt(sum.fin.generation) + '</b><span>kWh a year</span></div>' +
+      '<div class="stat good"><b>' + (sum.fin.payback ? fmt(sum.fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div></div>' : '';
+    window.RoofPhoto.openReport({
+      groups: groups, summary: summary, toast: toast,
+      onSatellite: function () { showResults({ keepScroll: true }); collapseSheet(); setTimeout(fitRoof, 260); },
+      onClose: function () { showResults({ keepScroll: true }); }
+    });
+  }
+
+  /* Zones linked to photos, grouped by photo, with the panels chosen in the design; most panels first. */
+  function photoGroups() {
     var linked = state.faces.filter(function (f) { return f.photo && f.photo.fit && f.photo.canvas; });
-    if (!linked.length) { noPhotoYet(); return; }
+    if (!linked.length) return [];
     var list = panelList().list, chosen = {};
     list.slice(0, state.n || list.length).forEach(function (it) {
       var fi = it.face.index;
@@ -1290,15 +1323,7 @@
       var c = function (g) { return g.faces.reduce(function (t, z) { return t + Object.keys(z.chosen).length; }, 0); };
       return c(b) - c(a);
     });
-    var summary = sum ? '<div class="stats" style="margin:0">' +
-      '<div class="stat sun"><b>' + sum.n + '</b><span>panels · ' + fmt(sum.kwp, 1) + ' kWp</span></div>' +
-      '<div class="stat"><b>' + fmt(sum.fin.generation) + '</b><span>kWh a year</span></div>' +
-      '<div class="stat good"><b>' + (sum.fin.payback ? fmt(sum.fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div></div>' : '';
-    window.RoofPhoto.openReport({
-      groups: groups, summary: summary, toast: toast,
-      onSatellite: function () { showResults({ keepScroll: true }); collapseSheet(); setTimeout(fitRoof, 260); },
-      onClose: function () { showResults({ keepScroll: true }); }
-    });
+    return groups;
   }
 
   function noPhotoYet() {
@@ -1326,6 +1351,186 @@
         });
       });
     });
+  }
+
+  /* ------------------------------------------------------------------ PDF report */
+
+  function showReportForm() {
+    if (!window.SolarReport || !state.reportData) return;
+    var groups = photoGroups();
+    $('overlay').hidden = false;
+    $('overlayBody').innerHTML =
+      '<div class="row"><h2 class="grow">PDF report</h2><button class="btn" id="rpClose">Close</button></div>' +
+      '<p class="muted small">A two-page report of this design: the key figures, the roof from above' + (groups.length ? ' and on your photo' : '') +
+      ', each zone, month-by-month output, money, battery and the assumptions. It is saved in Downloads/Solar Roof on this phone.</p>' +
+      '<label class="f"><span>Address</span><textarea id="rpAddr" rows="2" style="width:100%">' + esc(state.address || state.addressFound || '') + '</textarea></label>' +
+      (!state.address && !state.addressFound ? '<p class="muted small" id="rpAddrNote">Looking up the address…</p>' : '') +
+      '<label class="f"><span>Prepared for (optional)</span><input id="rpFor" type="text" value="' + esc(getPref('reportFor') || '') + '"></label>' +
+      '<label class="f"><span>Notes (optional)</span><textarea id="rpNotes" rows="3" style="width:100%" placeholder="For example access, roof condition, questions for the installer"></textarea></label>' +
+      '<label class="f" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="rpSat" checked style="width:auto"><span style="margin:0">The roof from above' + (gm && gm.native ? ' (satellite picture)' : ' (plan drawing)') + '</span></label>' +
+      (groups.length ? '<label class="f" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="rpPhoto" checked style="width:auto"><span style="margin:0">The design on your roof photo</span></label>' : '') +
+      '<button class="btn primary block" id="rpMake" style="margin-top:12px">Create the PDF</button>' +
+      '<div id="rpResult" style="margin-top:12px"></div>';
+    $('overlay').scrollTop = 0;
+    on('rpClose', 'click', function () { $('overlay').hidden = true; });
+    on('rpMake', 'click', makeReport);
+    if (!state.address && !state.addressFound && state.pick) {
+      nativeCall('reverseGeocode', JSON.stringify({ lat: state.pick.lat, lng: state.pick.lng })).then(function (json) {
+        var r = JSON.parse(json);
+        state.addressFound = r.label;
+        if ($('rpAddr') && !$('rpAddr').value) $('rpAddr').value = r.label;
+        if ($('rpAddrNote')) $('rpAddrNote').remove();
+      }).catch(function () { if ($('rpAddrNote')) $('rpAddrNote').textContent = 'No address found here: type it in.'; });
+    }
+  }
+
+  function makeReport() {
+    var btn = $('rpMake'), out = $('rpResult');
+    var address = ($('rpAddr').value || '').trim(), who = ($('rpFor').value || '').trim(), notes = ($('rpNotes').value || '').trim();
+    var wantSat = $('rpSat') && $('rpSat').checked, wantPhoto = $('rpPhoto') && $('rpPhoto').checked;
+    if (address) state.address = address;
+    setPref('reportFor', who);
+    btn.disabled = true;
+    btn.textContent = 'Creating the PDF…';
+    out.innerHTML = '';
+    var d = buildReportData(address, who, notes);
+    var picFromAbove = wantSat && gm && gm.native ? mapPicture() : Promise.resolve(null);
+    picFromAbove.catch(function () { return null; }).then(function (sat) {
+      d.sat = sat;
+      if (!wantSat) d.plan = null;
+      if (wantPhoto) {
+        var g = photoGroups()[0];
+        if (g) { var c = window.RoofPhoto.renderDesign(g, 1400); d.photo = { url: c.toDataURL('image/jpeg', 0.86), w: c.width, h: c.height }; }
+      }
+      var res = window.SolarReport.build(d);
+      var name = reportFileName(address);
+      return savePdfFile(name, res.base64).then(function (uri) {
+        btn.disabled = false;
+        btn.textContent = 'Create the PDF again';
+        out.innerHTML = '<div class="notice" style="margin:0">Saved in Downloads/Solar Roof as <b>' + esc(name) + '</b> (' + plural(res.pages, 'page') + ').</div>' +
+          (uri ? '<div class="row" style="margin-top:8px"><button class="btn grow" id="rpOpen">Open</button><button class="btn primary grow" id="rpShare">Share</button></div>' : '');
+        on('rpOpen', 'click', function () { try { native.openFile(uri); } catch (e) { /* ignore */ } });
+        on('rpShare', 'click', function () { try { native.shareFile(uri); } catch (e) { /* ignore */ } });
+      });
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = 'Create the PDF';
+      out.innerHTML = '<div class="notice warn" style="margin:0">The PDF could not be made: ' + esc(e.message || e) + '</div>';
+    });
+  }
+
+  function reportFileName(address) {
+    var first = (address || '').split(',')[0].replace(/[^A-Za-z0-9 ._-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    var dt = new Date(), day = dt.getFullYear() + '-' + ('0' + (dt.getMonth() + 1)).slice(-2) + '-' + ('0' + dt.getDate()).slice(-2);
+    return 'Solar report ' + (first ? first + ' ' : '') + day + '.pdf';
+  }
+
+  function savePdfFile(name, base64) {
+    if (native && typeof native.savePdf === 'function') return nativeCall('savePdf', JSON.stringify({ name: name, data: base64 }));
+    // in a browser: download it
+    var a = document.createElement('a');
+    a.href = 'data:application/pdf;base64,' + base64;
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    return Promise.resolve(null);
+  }
+
+  /* The zones and panels from above as a JPEG from the built-in map, cropped round the roof. */
+  function mapPicture() {
+    var pts = [];
+    state.faces.forEach(function (f) { f.points.forEach(function (p) { pts.push(p); }); });
+    if (!pts.length) return Promise.resolve(null);
+    var wx = function (lng) { return (lng + 180) / 360; };
+    var wy = function (lat) { var sn = Math.sin(lat * Math.PI / 180); return 0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI); };
+    var xs = pts.map(function (p) { return wx(p.lng); }), ys = pts.map(function (p) { return wy(p.lat); });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var Wd = window.innerWidth, Hd = window.innerHeight;
+    var z = Math.log(Math.min(Wd * 0.7 / ((x1 - x0) * 256 || 1e-9), Hd * 0.5 / ((y1 - y0) * 256 || 1e-9))) / Math.LN2;
+    z = Math.max(16, Math.min(maxImageryZoom || 21, 21, z));
+    var cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    var lat = 180 / Math.PI * Math.atan(Math.sinh(Math.PI * (1 - 2 * cy))), lng = cx * 360 - 180;
+    return nativeCall('mapSnapshot', JSON.stringify({ lat: lat, lng: lng, zoom: z })).then(function (json) {
+      var r = JSON.parse(json);
+      return new Promise(function (resolve, reject) {
+        var im = new Image();
+        im.onload = function () {
+          var k = r.width / Wd, scale = 256 * Math.pow(2, z) * k;   // image pixels per world unit
+          var bx0 = r.width / 2 + (x0 - cx) * scale, bx1 = r.width / 2 + (x1 - cx) * scale;
+          var by0 = r.height / 2 + (y0 - cy) * scale, by1 = r.height / 2 + (y1 - cy) * scale;
+          var bw = (bx1 - bx0) * 1.5 + 40 * k, bh = (by1 - by0) * 1.5 + 40 * k;
+          if (bw / bh < 4 / 3) bw = bh * 4 / 3; else bh = bw * 3 / 4;
+          bw = Math.min(bw, r.width); bh = Math.min(bh, r.height);
+          var sx = Math.max(0, Math.min(r.width - bw, (bx0 + bx1) / 2 - bw / 2)), sy = Math.max(0, Math.min(r.height - bh, (by0 + by1) / 2 - bh / 2));
+          var c = document.createElement('canvas'), ow = Math.min(1200, Math.round(bw));
+          c.width = ow; c.height = Math.round(ow * bh / bw);
+          c.getContext('2d').drawImage(im, sx, sy, bw, bh, 0, 0, c.width, c.height);
+          resolve({ url: c.toDataURL('image/jpeg', 0.86), w: c.width, h: c.height });
+        };
+        im.onerror = function () { reject(new Error('map picture')); };
+        im.src = 'data:image/jpeg;base64,' + r.data;
+      });
+    });
+  }
+
+  function buildReportData(address, who, notes) {
+    var R = state.reportData, fin = R.fin, s = settings;
+    var dt = new Date();
+    var list = panelList().list, chosen = {};
+    list.slice(0, R.n).forEach(function (it) { (chosen[it.face.index] = chosen[it.face.index] || {})[it.index] = true; });
+    // plan drawing in metres, north up
+    var all = [];
+    state.faces.forEach(function (f) { all = all.concat(f.points); });
+    var c = S.centroidLL(all), pr = S.projection(c.lat, c.lng);
+    var xy = function (p) { var q = pr.toXY(p); return [q.x, q.y]; };
+    var plan = { zones: state.faces.map(function (f, i) {
+      return { pts: f.points.map(xy), panels: (f.layout ? f.layout.panels : []).map(function (pn, j) {
+        return { pts: pn.corners.map(xy), chosen: !!(chosen[i] && chosen[i][j]) };
+      }) };
+    }) };
+    var zones = R.faceRows.map(function (r) {
+      return { name: 'Zone ' + (r.f.index + 1), dir: S.compassName(r.f.azimuth) + ' (' + Math.round(r.f.azimuth) + '°)', pitch: r.f.pitch,
+        used: r.count, fit: r.total, perKwp: r.perKwp, kwh: r.kwh, colour: r.f.colour,
+        obstacles: (r.f.face.obstacles || []).length };
+    });
+    var bat;
+    if (s.batteryKwh > 0) {
+      var b = S.batteryFigures(R.gen, R.kwp, R.mo, s.batteryKwh);
+      bat = 'A ' + fmt(s.batteryKwh, 1) + ' kWh battery is included in these figures. It costs about ' + money(b.cost) +
+        ' installed and adds about ' + money(b.yearlySaving) + ' a year to the saving' + (b.payback ? ', paying for itself in about ' + fmt(b.payback, 1) + ' years' : '') +
+        '. Solar used at home rises from ' + fmt(b.selfUseBefore * 100) + '% to ' + fmt(b.selfUseAfter * 100) + '% of the output.' +
+        (b.night && b.night.on ? ' It is also filled from the grid at the night rate (about ' + fmt(b.night.kwh) + ' kWh a year), saving about ' + money(b.night.saving) + ' a year.' : '');
+    } else {
+      var o = batteryMemo.value;
+      bat = 'No battery is included in these figures.' + (o && o.home ? ' Suggested sizes for this roof: ' + fmt(o.home.kwh, 1) + ' kWh for the house alone (about ' + money(o.home.cost) + ')' +
+        (o.car ? ', ' + fmt(o.car.kwh, 1) + ' kWh with the car (' + money(o.car.cost) + ')' : '') +
+        (o.max ? ', and at most ' + fmt(o.max.kwh, 1) + ' kWh, the most the panels can fill on a sunny day' : '') + '.' : '');
+    }
+    var usage = [['Home', fmt(fin.houseUse) + ' kWh a year']];
+    usage.push(['Car charging', s.car ? fmt(fin.carUse) + ' kWh a year · ' + fmt(s.carKwh, 1) + ' kWh x ' + s.carCharges + ' a week, ' + hhmm(s.carStart) + ' to ' + hhmm(s.carEnd) + (s.carSolar ? ', follows spare solar' : '') : 'none']);
+    if (fin.car) usage.push(['Car charging comes from', fmt(fin.car.solar / fin.car.total * 100) + '% solar, ' + fmt(fin.car.battery / fin.car.total * 100) + '% battery, ' + fmt((fin.car.gridDay + fin.car.gridNight) / fin.car.total * 100) + '% grid']);
+    usage.push(['Heat pump', s.heatPump ? fmt(fin.heatPumpUse) + ' kWh a year' : 'none']);
+    usage.push(['Tariff', s.offPeak ? s.importPrice + 'p day, ' + s.offPeakPrice + 'p night ' + hhmm(s.offPeakStart) + ' to ' + hhmm(s.offPeakEnd) : s.importPrice + 'p all day']);
+    usage.push(['Export payment', s.exportPrice + 'p per kWh']);
+    var method = [
+      'Output: ' + (R.method === 'Google Solar API' ? 'Google Solar API, measured from 3D imagery' : R.method === 'PVGIS (EU)' ? 'PVGIS, from the EU Joint Research Centre\'s weather records' : 'the app\'s own sun model with UK weather') +
+        ', with ' + s.systemLoss + '% system losses, for each roof zone\'s direction and pitch.',
+      'Panels: ' + s.panelWatts + ' W, ' + s.panelLength + ' x ' + s.panelWidth + ' m, laid in rows parallel to the gutter, ' + Math.round(s.setback * 100) + ' cm from the roof edges and ' + Math.round(s.obstacleGap * 100) + ' cm from marked obstacles.',
+      'Self-use: a half-hourly model of sunny, average and dull days in each month, with your use, any car charging, heat pump and tariff.',
+      'Money: panels £' + fmt(s.fixedCost) + ' plus £' + fmt(s.costPerKwp) + ' per kWp installed; electricity prices rising ' + s.priceRise + '% a year; panels losing ' + s.degradation + '% a year; a new inverter in year 12' +
+        (s.batteryKwh > 0 ? ' and a new battery after ' + s.batteryLife + ' years' : '') + '.'
+    ];
+    if (state.google && state.google.imageryDate) method.push('Google imagery: ' + (state.google.imageryQuality || '') + ', ' + state.google.imageryDate + '.');
+    return {
+      address: address, preparedFor: who, notes: notes,
+      date: dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
+      n: R.n, kwp: R.kwp, panelWatts: s.panelWatts, gen: fin.generation, savingYear1: fin.savingYear1, payback: fin.payback,
+      net: fin.net, years: s.years, co2Kg: fin.generation * R.co2Factor,
+      pvCost: fin.pvCost, batteryCost: fin.batteryCost, batteryKwh: s.batteryKwh, cost: fin.cost,
+      billBefore: fin.billBefore, billAfter: fin.billAfter, exportIncome: fin.exportIncome,
+      selfUseShare: fin.selfUseShare, coverShare: fin.coverShare,
+      zones: zones, monthlyGen: fin.monthly.map(function (m) { return m.gen; }), monthlyUse: fin.monthly.map(function (m) { return m.use; }),
+      batteryText: bat, usage: usage, method: method, plan: plan, sat: null, photo: null
+    };
   }
 
   /* ------------------------------------------------------------------ starting a zone on a photo */
@@ -1839,9 +2044,10 @@
       '<p class="muted small">Money figures use the ' + method + ' estimate.' +
       (state.google ? ' Google imagery: ' + esc(state.google.imageryQuality || '') + (state.google.imageryDate ? ', ' + state.google.imageryDate : '') + '.' : '') + '</p>' +
 
-      '<div class="row" style="margin-top:12px">' +
+      '<button class="btn primary block" id="pdfReport" style="margin-top:12px">Create a PDF report</button>' +
+      '<div class="row" style="margin-top:8px">' +
       '<button class="btn grow" id="another">Add a zone</button>' +
-      '<button class="btn primary grow" id="newSearch">New search</button>' +
+      '<button class="btn grow" id="newSearch">New search</button>' +
       '</div>' +
       '<p class="muted small" style="margin-top:12px">An estimate to compare roofs, not a quote. An MCS-certified installer survey confirms the roof, wiring and any planning limits.</p>';
 
@@ -1884,7 +2090,9 @@
     on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
     state.lastSum = { n: n, kwp: kwp, fin: fin };
+    state.reportData = { n: n, kwp: kwp, fin: fin, faceRows: faceRows, method: method, mo: mo, gen: gen, co2Factor: co2Factor };
     on('viewPhoto', 'click', function () { openReportPhoto(state.lastSum); });
+    on('pdfReport', 'click', showReportForm);
     on('alignBtn', 'click', showAlign);
     on('clipBtn', 'click', startClip);
     on('clipClear', 'click', clearClip);

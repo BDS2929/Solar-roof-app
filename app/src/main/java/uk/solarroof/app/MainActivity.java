@@ -966,6 +966,107 @@ public class MainActivity extends Activity {
         return out.toString();
     }
 
+    /* ------------------------------------------------------------------ address, map picture, PDF files */
+
+    /** The address at a point, from the phone's own geocoder. */
+    @SuppressWarnings("deprecation")
+    private String reverseGeocode(double lat, double lng) throws Exception {
+        if (!Geocoder.isPresent()) throw new IllegalStateException("no geocoder on this phone");
+        List<Address> list = new Geocoder(this, Locale.UK).getFromLocation(lat, lng, 1);
+        if (list == null || list.isEmpty()) throw new IllegalStateException("no address found here");
+        Address a = list.get(0);
+        JSONObject o = new JSONObject();
+        StringBuilder label = new StringBuilder();
+        for (int i = 0; i <= a.getMaxAddressLineIndex(); i++) {
+            if (label.length() > 0) label.append(", ");
+            label.append(a.getAddressLine(i));
+        }
+        o.put("label", label.toString());
+        o.put("number", a.getSubThoroughfare() == null ? "" : a.getSubThoroughfare());
+        o.put("street", a.getThoroughfare() == null ? "" : a.getThoroughfare());
+        o.put("town", a.getLocality() == null ? "" : a.getLocality());
+        o.put("postcode", a.getPostalCode() == null ? "" : a.getPostalCode());
+        return o.toString();
+    }
+
+    /** Moves the camera, waits for the picture, and sends back a JPEG of the map with its shapes. */
+    private void mapSnapshot(final String id, JSONObject cam) {
+        if (gmap == null) { reply(id, false, "the built-in map is not in use"); return; }
+        final CameraPosition before = gmap.getCameraPosition();
+        final AtomicBoolean done = new AtomicBoolean(false);
+        final Runnable shoot = () -> {
+            if (!done.compareAndSet(false, true)) return;
+            gmap.snapshot(bitmap -> {
+                gmap.moveCamera(CameraUpdateFactory.newCameraPosition(before));
+                if (bitmap == null) { reply(id, false, "no picture"); return; }
+                executor.execute(() -> {
+                    try {
+                        android.graphics.Bitmap b = bitmap;
+                        int max = Math.max(b.getWidth(), b.getHeight());
+                        if (max > 1600) {
+                            float k = 1600f / max;
+                            b = android.graphics.Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * k), Math.round(b.getHeight() * k), true);
+                        }
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out);
+                        JSONObject o = new JSONObject();
+                        o.put("data", android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP));
+                        o.put("width", b.getWidth());
+                        o.put("height", b.getHeight());
+                        reply(id, true, o.toString());
+                    } catch (Throwable t) {
+                        reply(id, false, String.valueOf(t.getMessage()));
+                    }
+                });
+            });
+        };
+        try {
+            CameraPosition pos = new CameraPosition(new LatLng(cam.getDouble("lat"), cam.getDouble("lng")), (float) cam.getDouble("zoom"), 0f, 0f);
+            gmap.moveCamera(CameraUpdateFactory.newCameraPosition(pos));
+        } catch (Exception e) {
+            reply(id, false, String.valueOf(e.getMessage()));
+            return;
+        }
+        gmap.setOnMapLoadedCallback(() -> main.postDelayed(shoot, 300));
+        main.postDelayed(shoot, 6000);
+    }
+
+    /** Saves a PDF into Downloads/Solar Roof and returns its address (content URI). */
+    private String savePdf(String name, String base64) throws Exception {
+        if (Build.VERSION.SDK_INT < 29) throw new IllegalStateException("saving needs Android 10 or newer");
+        byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+        android.content.ContentValues cv = new android.content.ContentValues();
+        cv.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+        cv.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/pdf");
+        cv.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Solar Roof");
+        Uri uri = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+        if (uri == null) throw new IllegalStateException("could not create the file");
+        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+            if (os == null) throw new IllegalStateException("could not write the file");
+            os.write(bytes);
+        }
+        return uri.toString();
+    }
+
+    private void openOrShare(String uri, boolean share) {
+        try {
+            Uri u = Uri.parse(uri);
+            Intent i;
+            if (share) {
+                i = new Intent(Intent.ACTION_SEND);
+                i.setType("application/pdf");
+                i.putExtra(Intent.EXTRA_STREAM, u);
+            } else {
+                i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(u, "application/pdf");
+            }
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, share ? "Share the report" : "Open the report"));
+        } catch (Throwable t) {
+            Log.w(TAG, "pdf", t);
+        }
+    }
+
     /* ------------------------------------------------------------------ bridge */
 
     final class Bridge {
@@ -1025,6 +1126,51 @@ public class MainActivity extends Activity {
                     reply(id, false, String.valueOf(t.getMessage()));
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void reverseGeocode(final String id, final String json) {
+            executor.execute(() -> {
+                try {
+                    JSONObject o = new JSONObject(json);
+                    reply(id, true, MainActivity.this.reverseGeocode(o.getDouble("lat"), o.getDouble("lng")));
+                } catch (Throwable t) {
+                    reply(id, false, String.valueOf(t.getMessage()));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void mapSnapshot(final String id, final String json) {
+            runOnUiThread(() -> {
+                try {
+                    MainActivity.this.mapSnapshot(id, new JSONObject(json));
+                } catch (Throwable t) {
+                    reply(id, false, String.valueOf(t.getMessage()));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void savePdf(final String id, final String json) {
+            executor.execute(() -> {
+                try {
+                    JSONObject o = new JSONObject(json);
+                    reply(id, true, MainActivity.this.savePdf(o.getString("name"), o.getString("data")));
+                } catch (Throwable t) {
+                    reply(id, false, String.valueOf(t.getMessage()));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openFile(final String uri) {
+            runOnUiThread(() -> openOrShare(uri, false));
+        }
+
+        @JavascriptInterface
+        public void shareFile(final String uri) {
+            runOnUiThread(() -> openOrShare(uri, true));
         }
 
         /* ---- native map ---- */
