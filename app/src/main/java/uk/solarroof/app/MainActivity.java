@@ -230,7 +230,6 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (mapView != null) mapView.onResume();
-        Updater.onResume(this);
     }
 
     @Override

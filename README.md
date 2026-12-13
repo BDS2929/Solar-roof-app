@@ -25,7 +25,7 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 
 Every push to `main` builds the app on GitHub. Open the **Releases** page of this repository on your Android phone, tap `my-solar-project.apk` under **Assets**, then open the download. Android asks you to allow installs from your browser the first time. Later builds install over the old one.
 
-From build 26 on, the app updates itself: each time it opens it checks this repository's latest release, and if the build is newer it downloads it and installs it over the old one (your settings are kept). The first time, Android asks you to allow My Solar Project to install apps ("Allow from this source"). Settings also has **Check for updates now**.
+The app checks this repository's latest release each time it opens. When there is a newer build it says so; tap **Update** and your browser downloads it, then open the download and tap **Update** (your settings are kept). Settings also has **Check for updates now**. The app never installs anything itself, so it needs no install permission.
 
 ## Google API key (one-off, about 10 minutes)
 

@@ -2381,7 +2381,7 @@
       '<button class="btn block" id="setKey">Change API key</button>' +
       '<h3>Map check</h3><div class="diag">' + esc(diagnostics()) + '</div>' +
       '<p class="muted small" style="margin-top:16px">My Solar Project ' + esc(appVersion()) + '. Roof data © Google. PVGIS © European Union.</p>' +
-      (native && native.checkUpdate ? '<p class="muted small">The app looks for a new version each time it opens and installs it.</p><button class="btn block" id="setUpdate">Check for updates now</button>' : '');
+      (native && native.checkUpdate ? '<p class="muted small">The app looks for a new version each time it opens.</p><button class="btn block" id="setUpdate">Check for updates now</button>' : '');
     $('overlayBody').innerHTML = html;
     on('setUpdate', 'click', function () { native.checkUpdate(); });
     $('overlay').scrollTop = 0;
