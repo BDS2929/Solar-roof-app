@@ -116,6 +116,8 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("solar-roof", MODE_PRIVATE);
         density = getResources().getDisplayMetrics().density;
         Net.init(this);
+        // Look for a newer build on GitHub (also from the crash screen, as the new build may fix it)
+        Updater.onOpen(this);
 
         String crash = App.readCrash(this);
         if (crash != null) {
@@ -228,6 +230,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (mapView != null) mapView.onResume();
+        Updater.onResume(this);
     }
 
     @Override
@@ -1088,6 +1091,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String version() {
             return BuildConfig.VERSION_NAME;
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            runOnUiThread(() -> Updater.check(MainActivity.this, true));
         }
 
         @JavascriptInterface
