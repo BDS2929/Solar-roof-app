@@ -33,7 +33,7 @@ All calculations are in `app/src/main/assets/solar.js`, with tests in `tests/sol
 
 | Step | Method |
 |---|---|
-| Panel layout (traced roofs) | The traced outline is turned into the roof's own plane (stretched by 1/cos(pitch)), panels are tried in portrait and landscape with a gap from the roof edges, and each row is shifted sideways on its own to fit hips and odd shapes. The layout with most panels wins. |
+| Panel layout (drawn zones) | The zone outline is turned into the roof's own plane (stretched by 1/cos(pitch)). Portrait and landscape grids are tried at many start positions, including every position where a panel edge sits exactly at the edge gap from one of the zone's corners, so tight fits such as 4 × 2 on a hipped half-roof are found. The layout with the most panels wins; among equals, the best centred. |
 | Panel layout (Google) | Google's roof faces give the pitch, direction, measured yield and the usable area (where Google found room). Each face is squared to the house, then filled with the same aligned grid as traced roofs. Where faces meet, the sunnier face keeps the space. Faces that can't take a block of at least 4 panels are left empty. |
 | Tidy blocks | Like a real installation: each Google face becomes its largest clean rectangle. A traced face does too if that keeps at least 70% of its panels; otherwise it keeps stepped rows without stubby part-rows. Switch to "Most panels" in Settings to squeeze in more. |
 | Recommended size | The best 25-year return using only faces with at least 75% of the ideal sun, so north faces are left out unless you choose "Fill the roof". |
@@ -42,7 +42,7 @@ All calculations are in `app/src/main/assets/solar.js`, with tests in `tests/sol
 | Self-use and export | Monthly household demand (2,700 kWh/yr by default, higher in winter). Daytime use is met first, an optional battery shifts the surplus to the evening, and the rest is exported. |
 | Money | Cost = fixed £1,800 + £1,150 per kWp (+ battery). Savings = self-use × import price + export × export price, with 0.5%/yr panel ageing, 2%/yr price rise, and a £1,000 inverter replacement in year 12. |
 
-Defaults (all editable in Settings): electricity 32.69p/kWh (Ofgem cap Jan–Mar 2027), export 13p/kWh, 440 W panels at 1.762 × 1.134 m, 0.4 m edge gap, 14% system losses.
+Defaults (all editable in Settings): electricity 32.69p/kWh (Ofgem cap Jan–Mar 2027), export 13p/kWh, 440 W panels at 1.762 × 1.134 m, 0.3 m edge gap (each drawn zone can have its own: 20–50 cm), 14% system losses.
 
 These are estimates for comparing roofs, not a quote. An MCS-certified installer survey confirms the roof structure, wiring and any planning limits.
 

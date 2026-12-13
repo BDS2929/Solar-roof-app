@@ -28,7 +28,7 @@
     panelWatts: 440,        // W per panel
     panelLength: 1.762,     // m (long side)
     panelWidth: 1.134,      // m
-    setback: 0.4,           // m kept clear from roof edges
+    setback: 0.3,           // m kept clear from roof edges
     gap: 0.02,              // m between panels
     systemLoss: 14,         // % cables, inverter, dirt (same meaning as PVGIS "loss")
     importPrice: 32.69,     // p/kWh, Ofgem cap 1 Jan - 31 Mar 2027 (Direct Debit average)
@@ -218,14 +218,31 @@
     var cu = 0, cv = 0;
     uv.forEach(function (p) { cu += p.x; cv += p.y; });
     cu /= uv.length; cv /= uv.length;
-    var STEPS = 8;
+    /* Where the grid can start. Evenly spaced trial positions, plus (for drawn zones) the
+       positions where a panel edge sits exactly at the edge gap from one of the zone's
+       corners, which is where tight layouts like 4 x 2 on a hipped half-roof are found. */
+    var STEPS = face.auto ? 8 : 24;
+    function starts(min, step, size, coords) {
+      var base = min + s, list = [], seen = {};
+      var add = function (o) {
+        var k = Math.round(o * 1000);
+        if (!seen[k]) { seen[k] = true; list.push(o); }
+      };
+      for (var i = 0; i < STEPS; i++) add(base + i * step / STEPS);
+      if (!face.auto) coords.forEach(function (c) {
+        [c + s, c - s - size].forEach(function (edge) { add(base + (((edge - base) % step) + step) % step); });
+      });
+      return list;
+    }
     function tryOrientation(w, h) {
       var best = null;
-      for (var ov = 0; ov < STEPS; ov++) {
-        for (var ou = 0; ou < STEPS; ou++) {
+      var vStarts = starts(minV, h + g, h, uv.map(function (p) { return p.y; }));
+      var uStarts = starts(minU, w + g, w, uv.map(function (p) { return p.x; }));
+      for (var a = 0; a < vStarts.length; a++) {
+        for (var b = 0; b < uStarts.length; b++) {
           var rects = [], bu0 = Infinity, bu1 = -Infinity, bv0 = Infinity, bv1 = -Infinity;
-          for (var v = minV + s + ov * (h + g) / STEPS; v + h + s <= maxV + 1e-9; v += h + g) {
-            for (var u = minU + s + ou * (w + g) / STEPS; u + w + s <= maxU + 1e-9; u += w + g) {
+          for (var v = vStarts[a]; v + h + s <= maxV + 1e-9; v += h + g) {
+            for (var u = uStarts[b]; u + w + s <= maxU + 1e-9; u += w + g) {
               if (rectInPoly(u - s, v - s, u + w + s, v + h + s, uv) && inRegions(u, v, u + w, v + h)) {
                 rects.push([u, v, u + w, v + h]);
                 bu0 = Math.min(bu0, u); bu1 = Math.max(bu1, u + w); bv0 = Math.min(bv0, v); bv1 = Math.max(bv1, v + h);

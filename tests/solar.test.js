@@ -38,7 +38,7 @@ test('rectangular face fits the expected number of panels, whatever the directio
   // 10 m gutter, 5 m plan depth at 35 deg = 6.10 m up the slope.
   // Usable 9.2 m x 5.30 m: landscape 5 x 4 = 20 beats portrait 7 x 2 = 14.
   for (const az of [180, 200, 90, 300]) {
-    const r = S.layoutFace({ points: face(az, 10, 5), pitch: 35, azimuth: az }, {});
+    const r = S.layoutFace({ points: face(az, 10, 5), pitch: 35, azimuth: az }, { setback: 0.4, tidy: 0 });
     assert.strictEqual(r.count, 20, `azimuth ${az}: ${r.count}`);
     assert.strictEqual(r.orientation, 'landscape');
     assert.ok(Math.abs(r.roofArea - 50 / Math.cos(35 * Math.PI / 180)) < 0.2);
@@ -283,4 +283,18 @@ test('shifting a point moves it the right distance', () => {
   const p = S.shiftLL({ lat: LAT, lng: LNG }, 3, -4);
   const q = S.projection(LAT, LNG).toXY(p);
   assert.ok(Math.abs(q.x - 3) < 0.01 && Math.abs(q.y + 4) < 0.01);
+});
+
+test('hipped half-roof (user screenshot) takes a 4 x 2 block like the neighbour', () => {
+  const pr = S.projection(LAT, LNG), K = 57.4;
+  const pts = [[520, 1380], [1005, 1388], [995, 1125], [735, 1135]].map(([x, y]) => pr.toLL({ x: x / K, y: -y / K }));
+  const az = Math.round(S.azimuthFromGutter(pts));
+  assert.ok(Math.abs(az - 180) <= 2);
+  const r = S.layoutFace({ points: pts, pitch: 35, azimuth: az }, Object.assign({}, S.DEFAULTS));
+  assert.strictEqual(r.count, 8);
+  assert.strictEqual(r.orientation, 'portrait');
+  // one clean block: 2 rows of 4
+  const A = az * Math.PI / 180;
+  const rows = new Set(r.panels.map(p => { const q = pr.toXY(p.center); return (-q.x * Math.sin(A) - q.y * Math.cos(A)).toFixed(2); }));
+  assert.strictEqual(rows.size, 2);
 });

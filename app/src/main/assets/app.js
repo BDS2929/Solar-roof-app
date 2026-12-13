@@ -83,8 +83,11 @@
   var layers = { pick: [], draw: [], google: [], faces: [], clip: [] };
 
   function loadSettings() {
-    var s = Object.assign({}, S.DEFAULTS);
-    try { Object.assign(s, JSON.parse(getPref('settings') || '{}')); } catch (e) { /* keep defaults */ }
+    var s = Object.assign({}, S.DEFAULTS), saved = {};
+    try { saved = JSON.parse(getPref('settings') || '{}') || {}; } catch (e) { saved = {}; }
+    Object.assign(s, saved);
+    if (!saved.v && saved.setback === 0.4) s.setback = 0.3;   // the old default edge gap
+    s.v = 2;
     return s;
   }
   function saveSettings() { setPref('settings', JSON.stringify(settings)); }
@@ -544,7 +547,9 @@
 
   function relayoutAll() {
     var opts = Object.assign({}, settings, { clip: state.clip });
-    state.faces.forEach(function (f) { f.layout = S.layoutFace(f, opts); });
+    state.faces.forEach(function (f) {
+      f.layout = S.layoutFace(f, f.setback != null ? Object.assign({}, opts, { setback: f.setback }) : opts);
+    });
     var order = state.faces.slice().sort(function (a, b) { return faceScore(b) - faceScore(a); });
     S.removeOverlaps(order, settings.minPanels);
     drawFaces();
@@ -707,6 +712,7 @@
   function startTrace() {
     if (!state.source) state.source = 'manual';
     state.drawTarget = 'face';
+    if (!state.faces.length) lookUpMaxZoom(state.pick || crossPoint());
     state.mode = 'drawing';
     state.drawPts = [];
     clearLayer('pick');
@@ -862,7 +868,7 @@
     var lay = f.layout;
     var emptyMsg = f.auto
       ? 'No panels here: this zone is too small for a group of ' + settings.minPanels + ', or a better zone already uses the space.'
-      : 'No panels fit in this zone with a ' + settings.setback + ' m edge gap. Draw it larger, or change panel size in settings.';
+      : 'No panels fit in this zone with a ' + zoneGap(f) + ' m edge gap. Try a smaller gap below, draw it larger, or change panel size in settings.';
     sheet(
       '<div class="row"><span class="dot" style="background:' + f.colour + '"></span><h2 class="grow" style="margin:0">Zone ' + (state.editing + 1) + '</h2></div>' +
       '<p class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery and squared to the house.' : 'Drawn by you.') + ' Highlighted in white on the map. Each zone has its own direction and pitch.</p>' +
@@ -886,6 +892,12 @@
       '<div class="slider-head" style="margin-top:8px"><span class="muted small">Pitch</span><b id="pitchVal">' + f.pitch + '°</b></div>' +
       '<input type="range" id="pitch" min="0" max="60" step="1" value="' + f.pitch + '">' +
       '<p class="muted small">Most UK pitched roofs are 30–45°. Bungalows and extensions are often 15–25°.</p>' +
+      (f.auto ? '' :
+        '<h3>Gap from the zone edges</h3>' +
+        '<div class="chips">' + [0.2, 0.3, 0.4, 0.5].map(function (g) {
+          return '<button class="chip' + (Math.abs(zoneGap(f) - g) < 0.001 ? ' on' : '') + '" data-gap="' + g + '">' + (g * 100) + ' cm</button>';
+        }).join('') + '</div>' +
+        '<p class="muted small">Space kept clear between the panels and the edges you drew. Many installers keep about 30 cm or more from roof edges; yours will confirm on the survey.</p>') +
       '<div class="row" style="margin-top:12px">' +
       '<button class="btn grow" id="another">Add another zone</button>' +
       '<button class="btn primary grow" id="results">See results</button>' +
@@ -897,6 +909,9 @@
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
       b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-gap]'), function (b) {
+      b.addEventListener('click', function () { f.setback = +b.getAttribute('data-gap'); refreshFace(); });
     });
     on('az', 'change', function () { f.azimuth = +$('az').value; refreshFace(); });
     on('az', 'input', function () { $('azVal').textContent = $('az').value + '° ' + S.compassName(+$('az').value); });
@@ -913,6 +928,8 @@
       else { clearLayer('faces'); startTrace(); }
     });
   }
+
+  function zoneGap(f) { return f.setback != null ? f.setback : settings.setback; }
 
   function backToResults() {
     state.editing = -1;
