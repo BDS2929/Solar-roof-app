@@ -967,6 +967,34 @@
     on('obsDel', 'click', function () { f.obstacles.splice(oi, 1); relayoutAll(); showFaceEditor(); toast('Obstacle removed'); });
   }
 
+  /* Traced zones are rarely true: make gutter and ridge parallel and square to the slope. */
+  function straightenZone(f) {
+    var sq = S.squareZone(f.points, f.azimuth);
+    if (!sq) return false;
+    if (!f.unsquared) f.unsquared = { points: f.points, azimuth: f.azimuth };
+    f.points = sq.points;
+    f.azimuth = Math.round(sq.azimuth);
+    relayoutAll();
+    return true;
+  }
+
+  function unstraightenZone(f) {
+    if (!f.unsquared) return;
+    f.points = f.unsquared.points;
+    f.azimuth = f.unsquared.azimuth;
+    f.unsquared = null;
+    relayoutAll();
+  }
+
+  function shapeSection(f) {
+    if (f.points.length !== 4) return '';
+    if (f.unsquared) return '<p class="muted small">Zone straightened: gutter and ridge are parallel and square to the slope. <span class="a" id="unsquare">Undo</span></p>';
+    var sk = S.zoneSkew(f.points, f.azimuth);
+    if (sk <= 2) return '';
+    return '<div class="notice" style="margin-top:10px">This zone is traced ' + Math.round(sk) + '° out of square. Roof slopes are almost always rectangles (hip ends: trapezoids), so straightening it makes the rows follow the gutter and ridge.' +
+      '<button class="btn block" id="square" style="margin-top:8px">Straighten the zone</button></div>';
+  }
+
   function obstacleSection(f) {
     var obs = f.obstacles || [], dots = obs.filter(function (o) { return o.type === 'dot'; }).length, areas = obs.length - dots;
     var lost = obs.length && f.layout && f.layout.freeCount != null ? f.layout.freeCount - f.layout.count : 0;
@@ -1017,6 +1045,7 @@
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
       layoutChoice(f) +
+      shapeSection(f) +
       obstacleSection(f) +
       '<h3>Faces towards (slopes down to)</h3>' +
       '<div class="chips">' + dirs.map(function (d) {
@@ -1068,6 +1097,8 @@
     on('another', 'click', startTrace);
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
+    on('square', 'click', function () { if (straightenZone(f)) { showFaceEditor(); toast('Zone straightened'); } });
+    on('unsquare', 'click', function () { unstraightenZone(f); showFaceEditor(); });
     on('obsDot', 'click', startObstacleDot);
     on('obsPhoto', 'click', function () {
       if (!window.RoofPhoto) return;
@@ -1075,6 +1106,8 @@
       window.RoofPhoto.open({
         face: f, index: idx, settings: settings, toast: toast,
         relayout: function () { relayoutAll(); },
+        straighten: function () { return straightenZone(f); },
+        unstraighten: function () { unstraightenZone(f); },
         onClose: function () { if (state.faces[idx] === f) { state.editing = idx; showFaceEditor(); } }
       });
     });

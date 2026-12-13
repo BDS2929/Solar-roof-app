@@ -214,6 +214,78 @@
     return best ? best.n : azimuth;
   }
 
+  /*
+   * Straightens a 4-corner zone traced on the satellite picture, where leaning walls and
+   * hand-placed corners rarely give a true shape: the gutter and ridge become parallel, square to
+   * the slope direction. The slope direction is taken from the gutter and ridge themselves (their
+   * average bearing, longer edge counting more). If gutter and ridge are within 15% of the same
+   * length the zone becomes a rectangle; otherwise (a hip end) each keeps its own length.
+   * Corners keep their order. Returns { points, azimuth } or null if it does not have 4 corners.
+   */
+  function squareZone(points, azimuth) {
+    if (!points || points.length !== 4) return null;
+    var c = centroidLL(points), pr = projection(c.lat, c.lng), xy = points.map(pr.toXY);
+    function frame(A) {
+      return xy.map(function (p, i) {
+        return { i: i, u: p.x * Math.cos(A) - p.y * Math.sin(A), v: -p.x * Math.sin(A) - p.y * Math.cos(A) };
+      });
+    }
+    function byU(a, b) { return a.u - b.u; }
+    function split(uv) {
+      var byV = uv.slice().sort(function (a, b) { return a.v - b.v; });
+      return { low: byV.slice(0, 2).sort(byU), high: byV.slice(2).sort(byU) };
+    }
+    var A = azimuth * D2R, sp = split(frame(A));
+    // the slope direction square to an edge (of the two, the one nearer the zone's direction)
+    function edgeAz(a, b) {
+      var pa = xy[a.i], pb = xy[b.i], ex = pb.x - pa.x, ey = pb.y - pa.y;
+      var n1 = normAz(Math.atan2(ey, -ex) / D2R), n2 = normAz(Math.atan2(-ey, ex) / D2R);
+      var d1 = Math.abs(((n1 - azimuth + 540) % 360) - 180), d2 = Math.abs(((n2 - azimuth + 540) % 360) - 180);
+      return { az: d1 <= d2 ? n1 : n2, off: Math.min(d1, d2), len: Math.sqrt(ex * ex + ey * ey) };
+    }
+    var g = edgeAz(sp.low[0], sp.low[1]), r = edgeAz(sp.high[0], sp.high[1]);
+    var sx = 0, sy = 0;
+    [g, r].forEach(function (e) {
+      if (e.off > 45) return;
+      sx += e.len * Math.sin(e.az * D2R); sy += e.len * Math.cos(e.az * D2R);
+    });
+    if (!sx && !sy) { sx = Math.sin(A); sy = Math.cos(A); }
+    var az2 = normAz(Math.atan2(sx, sy) / D2R), A2 = az2 * D2R;
+    sp = split(frame(A2));
+    var low = sp.low, high = sp.high;
+    var v0 = (low[0].v + low[1].v) / 2, v1 = (high[0].v + high[1].v) / 2;
+    var gl = low[1].u - low[0].u, rl = high[1].u - high[0].u;
+    var lo = [low[0].u, low[1].u], hi = [high[0].u, high[1].u];
+    if (Math.abs(gl - rl) <= 0.15 * Math.max(gl, rl)) {
+      var a = (low[0].u + high[0].u) / 2, b = (low[1].u + high[1].u) / 2;
+      lo = [a, b]; hi = [a, b];
+    }
+    function back(u, v) {
+      return pr.toLL({ x: u * Math.cos(A2) - v * Math.sin(A2), y: -u * Math.sin(A2) - v * Math.cos(A2) });
+    }
+    var out = new Array(4);
+    out[low[0].i] = back(lo[0], v0); out[low[1].i] = back(lo[1], v0);
+    out[high[0].i] = back(hi[0], v1); out[high[1].i] = back(hi[1], v1);
+    return { points: out, azimuth: az2 };
+  }
+
+  /* How far a zone is from its straightened shape: the largest corner-angle difference, degrees. */
+  function zoneSkew(points, azimuth) {
+    var sq = squareZone(points, azimuth);
+    if (!sq) return 0;
+    function angles(pts) {
+      var c = centroidLL(pts), pr = projection(c.lat, c.lng), xy = pts.map(pr.toXY);
+      return xy.map(function (p, i) {
+        var a = xy[(i + xy.length - 1) % xy.length], b = xy[(i + 1) % xy.length];
+        var d = Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(a.y - p.y, a.x - p.x);
+        return Math.abs(((d / D2R) + 540) % 360 - 180);
+      });
+    }
+    var a0 = angles(points), a1 = angles(sq.points), worst = 0;
+    for (var i = 0; i < a0.length; i++) worst = Math.max(worst, Math.abs(a0[i] - a1[i]));
+    return worst;
+  }
+
   function compassName(az) {
     var names = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
     return names[Math.round(normAz(az) / 45) % 8];
@@ -1384,6 +1456,8 @@
     rectInPoly: rectInPoly,
     azimuthFromGutter: azimuthFromGutter,
     edgeAlignedAzimuth: edgeAlignedAzimuth,
+    squareZone: squareZone,
+    zoneSkew: zoneSkew,
     compassName: compassName,
     compassShort: compassShort,
     layoutFace: layoutFace,

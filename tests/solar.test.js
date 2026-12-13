@@ -563,3 +563,29 @@ test('photo perspective: 4 corners fix the mapping, other roof points land where
   assert.ok(S.homography(roof.slice(0, 3), photo.slice(0, 3)));
   assert.strictEqual(S.homography([{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }], photo.slice(0, 3)), null);
 });
+
+/* ---------------- straightening a traced zone ---------------- */
+
+test('straighten: a skewed 4-corner trace becomes a rectangle square to the slope, corners kept in order', () => {
+  const pr = S.projection(LAT, LNG);
+  // south-facing slope ~10 m x 5 m traced with a leaning left side and a slightly tilted ridge
+  const traced = [{ x: 0, y: 0 }, { x: 10, y: 0.15 }, { x: 10.3, y: 5.1 }, { x: 0.9, y: 4.9 }].map(pr.toXY === undefined ? null : (q => pr.toLL(q)));
+  const skew = S.zoneSkew(traced, 180);
+  assert.ok(skew > 5, `skew ${skew}`);
+  const sq = S.squareZone(traced, 180);
+  assert.ok(Math.abs(((sq.azimuth - 180 + 540) % 360) - 180) < 3, `azimuth ${sq.azimuth}`);
+  assert.ok(S.zoneSkew(sq.points, sq.azimuth) < 0.01);
+  const xy = sq.points.map(p => pr.toXY(p));
+  const side = (a, b) => Math.hypot(xy[b].x - xy[a].x, xy[b].y - xy[a].y);
+  assert.ok(Math.abs(side(0, 1) - side(3, 2)) < 0.01 && Math.abs(side(1, 2) - side(0, 3)) < 0.01);
+  // corner 0 is still the gutter's left end, corner 2 the ridge's right end
+  assert.ok(xy[0].x < xy[1].x && xy[0].y < xy[3].y && xy[2].y > xy[1].y);
+  // area about the same
+  assert.ok(Math.abs(S.areaLL(sq.points) - S.areaLL(traced)) < 3);
+  // a hip end keeps its trapezoid shape, with gutter and ridge made parallel
+  const hip = [{ x: 0, y: 0 }, { x: 9, y: 0.2 }, { x: 6.1, y: 3.9 }, { x: 2.8, y: 4.1 }].map(q => pr.toLL(q));
+  const h = S.squareZone(hip, 180), hx = h.points.map(p => pr.toXY(p));
+  assert.ok(Math.abs((hx[1].y - hx[0].y)) < 0.01 && Math.abs(hx[2].y - hx[3].y) < 0.01 || Math.abs(Math.atan2(hx[1].y - hx[0].y, hx[1].x - hx[0].x) - Math.atan2(hx[2].y - hx[3].y, hx[2].x - hx[3].x)) < 0.002);
+  assert.ok(Math.hypot(hx[1].x - hx[0].x, hx[1].y - hx[0].y) > Math.hypot(hx[2].x - hx[3].x, hx[2].y - hx[3].y) + 4);
+  assert.strictEqual(S.squareZone(hip.slice(0, 3), 180), null);
+});
