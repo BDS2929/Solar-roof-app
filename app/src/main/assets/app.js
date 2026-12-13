@@ -1145,15 +1145,6 @@
     relayoutAll();
   }
 
-  function shapeSection(f) {
-    if (f.points.length !== 4) return '';
-    if (f.unsquared) return '<p class="muted small">Zone straightened: gutter and ridge are parallel and square to the slope. <span class="a" id="unsquare">Undo</span></p>';
-    var sk = S.zoneSkew(f.points, f.azimuth);
-    if (sk <= 2) return '';
-    return '<div class="notice" style="margin-top:10px">This zone is traced ' + Math.round(sk) + '° out of square. Roof slopes are almost always rectangles (hip ends: trapezoids), so straightening it makes the rows follow the gutter and ridge.' +
-      '<button class="btn block" id="square" style="margin-top:8px">Straighten the zone</button></div>';
-  }
-
   function obstacleSection(f) {
     var obs = f.obstacles || [], dots = obs.filter(function (o) { return o.type === 'dot'; }).length, areas = obs.length - dots;
     var lost = obs.length && f.layout && f.layout.freeCount != null ? f.layout.freeCount - f.layout.count : 0;
@@ -1841,7 +1832,6 @@
         }).join('') + '</div></div>' +
       '<button class="btn block" id="adjust" style="margin-top:8px">' + ico('move') + 'Adjust the zone: move, add or delete corners</button>' +
       (advancedLevel() ? orientChoice(f) + layoutChoice(f) : '') +
-      shapeSection(f) +
       obstacleSection(f) +
       '<h3>Roof pitch</h3>' +
       '<div class="chips">' + pitchPresets.map(function (p) {
@@ -1890,8 +1880,6 @@
     on('adjust', 'click', startAdjust);
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
-    on('square', 'click', function () { if (straightenZone(f)) { showFaceEditor(); toast('Zone straightened'); } });
-    on('unsquare', 'click', function () { unstraightenZone(f); showFaceEditor(); });
     on('obsDot', 'click', startObstacleDot);
     on('obsPhoto', 'click', function () {
       if (!window.RoofPhoto) return;

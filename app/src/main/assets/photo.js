@@ -739,16 +739,7 @@
         ? 'Lined up on ' + plural(p.corners.length, 'corner') + '. Check the dashed outline follows the roof edges; drag a corner if not.'
         : rel < 0.008 ? 'Good fit: the corners agree with each other.' : rel < 0.02 ? 'Fair fit. Check the dashed outline follows the roof edges.' : 'Rough fit: a corner may be on the wrong spot, or the zone is drawn differently from the roof. Drag the corners to check.';
       var obs = (f.obstacles || []).length;
-      var skew = f.points.length === 4 ? S.zoneSkew(f.points, f.azimuth) : 0;
-      var shape = '';
-      if (skew > 2 && ctx.straighten) {
-        shape = '<div class="notice warn" style="margin:0 0 10px">The zone traced on the satellite picture is ' + Math.round(skew) +
-          '° out of square, so the panels lean on the photo. Roof slopes are almost always rectangles (hip ends: trapezoids).' +
-          '<button class="btn block primary" id="phSquare" style="margin-top:8px">Straighten the zone</button></div>';
-      } else if (f.unsquared && ctx.unstraighten) {
-        shape = '<p class="muted small" style="margin-top:0">Zone straightened: gutter and ridge are parallel and square to the slope. <span class="a" id="phUnsquare">Undo</span></p>';
-      }
-      html = shape + '<p class="small" style="margin-top:0">' + quality + '</p>' +
+      html = '<p class="small" style="margin-top:0">' + quality + '</p>' +
         '<div class="chips"><button class="chip' + (showPanels ? ' on' : '') + '" id="phPanels">Panels ' + (showPanels ? 'shown' : 'hidden') + '</button>' +
         '<span class="muted small" style="align-self:center">' + plural(f.layout ? f.layout.count : 0, 'panel') + (obs ? ' · ' + plural(obs, 'obstacle') : '') + '</span></div>' +
         '<h3 style="margin-top:10px">Mark obstacles on the photo</h3>' +
@@ -820,11 +811,6 @@
       if (window.NativeMaps && window.NativeMaps.reportUi) window.NativeMaps.reportUi();
       if (done) done(d);
     });
-    on('phSquare', function () {
-      if (ctx.straighten && ctx.straighten()) { refit(); remapObstacles(); toast('Zone straightened: the panel rows follow the gutter and ridge'); }
-      render(); panel();
-    });
-    on('phUnsquare', function () { if (ctx.unstraighten) ctx.unstraighten(); refit(); remapObstacles(); render(); panel(); });
     Array.prototype.forEach.call(document.querySelectorAll('[data-phdot]'), function (b) {
       b.addEventListener('click', function () { dotRadius = +b.getAttribute('data-phdot'); panel(); });
     });
