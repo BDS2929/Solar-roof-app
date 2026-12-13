@@ -32,12 +32,12 @@ jobs:
         run: gradle --no-daemon assembleRelease
 
       - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk solar-roof.apk
+        run: cp app/build/outputs/apk/release/app-release.apk my-solar-project.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: solar-roof-apk
-          path: solar-roof.apk
+          name: my-solar-project-apk
+          path: my-solar-project.apk
 
       - name: Publish as the "latest" release
         env:
@@ -45,7 +45,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest solar-roof.apk \
+          gh release create latest my-solar-project.apk \
             --target "$GITHUB_SHA" \
-            --title "Solar Roof - build ${GITHUB_RUN_NUMBER}" \
-            --notes "Open this page on your Android phone, tap solar-roof.apk under Assets, then open the download to install."
+            --title "My Solar Project - build ${GITHUB_RUN_NUMBER}" \
+            --notes "Open this page on your Android phone, tap my-solar-project.apk under Assets, then open the download to install."

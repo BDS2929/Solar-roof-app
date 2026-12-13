@@ -82,7 +82,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MainActivity extends Activity {
     static final String HOST = "appassets.androidplatform.net";
     static final String ORIGIN = "https://" + HOST + "/";
-    private static final String TAG = "SolarRoof";
+    private static final String TAG = "MySolarProject";
     private static final String MAP_STATE = "map-state";
     private static final int REQ_LOCATION = 7;
     private static final int REQ_PHOTO = 8;
@@ -769,7 +769,7 @@ public class MainActivity extends Activity {
 
     /*
      * Camera (when the page asks to take a photo) or the phone's photos. The camera writes a full
-     * size picture into Pictures/Solar Roof (Android 10+, no storage permission needed); older
+     * size picture into Pictures/My Solar Project (Android 10+, no storage permission needed); older
      * phones choose from their photos.
      */
     private boolean choosePhoto(android.webkit.ValueCallback<Uri[]> callback, boolean camera) {
@@ -785,7 +785,7 @@ public class MainActivity extends Activity {
                 android.content.ContentValues cv = new android.content.ContentValues();
                 cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "roof-" + System.currentTimeMillis() + ".jpg");
                 cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-                cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Solar Roof");
+                cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/My Solar Project");
                 cameraUri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
                 if (cameraUri != null) {
                     shoot = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
@@ -1031,14 +1031,14 @@ public class MainActivity extends Activity {
         main.postDelayed(shoot, 6000);
     }
 
-    /** Saves a PDF into Downloads/Solar Roof and returns its address (content URI). */
+    /** Saves a PDF into Downloads/My Solar Project and returns its address (content URI). */
     private String savePdf(String name, String base64) throws Exception {
         if (Build.VERSION.SDK_INT < 29) throw new IllegalStateException("saving needs Android 10 or newer");
         byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
         android.content.ContentValues cv = new android.content.ContentValues();
         cv.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
         cv.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/pdf");
-        cv.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Solar Roof");
+        cv.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/My Solar Project");
         Uri uri = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
         if (uri == null) throw new IllegalStateException("could not create the file");
         try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {

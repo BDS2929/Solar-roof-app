@@ -20,7 +20,7 @@ import java.util.Locale;
 final class Net {
     private Net() {}
 
-    static final String UA = "SolarRoof/1.0 (Android)";
+    static final String UA = "MySolarProject/1.0 (Android)";
     private static String androidPackage;
     private static String androidCert;
 

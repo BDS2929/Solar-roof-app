@@ -1,5 +1,5 @@
 /*
- * Solar Roof - calculation engine.
+ * My Solar Project - calculation engine.
  *
  * Pure functions with no map or Android code, so they can be unit tested in Node.
  *   - Geometry: lat/lng <-> local metres, polygon area, point-in-polygon.

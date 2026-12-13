@@ -1,4 +1,6 @@
-# Solar Roof
+<img src="docs/logo.svg" width="96" alt="My Solar Project logo">
+
+# My Solar Project
 
 An Android app that checks how many solar panels fit on a roof, how well they would perform given the roof's orientation and pitch, and what they would cost and save.
 
@@ -6,11 +8,11 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 - **Analyse with Google satellite data**: the Google Solar API measures each roof face (pitch, direction, shading from 3D imagery) and places panels.
 - **Draw the zones myself**: works on any house, even where Google has no data. A crosshair sits in the middle of the map: move the map until it is exactly on a corner and tap **Add corner** (your finger never covers the point). Start with the two ends of the gutter, so the app knows which way the zone faces, then go round the zone; adding the first corner again closes it. Corners snap to corners you already drew, so neighbouring zones share their edges exactly.
 - **Obstacles**: in a zone, mark a roof window, chimney or dormer as an area (corner by corner with the crosshair) or a vent pipe, flue or aerial as a dot (small, medium or large clear circle). Panels keep clear of them; tap one on the map to remove it.
-- **Address and PDF report**: the tapped house's address is looked up with the phone's own geocoder (free). "Create a PDF report" makes a 2-page A4 report in the app (no outside service): address, prepared for, key figures, the roof from above (a picture from the built-in map, or a plan drawing), the design on your photo, each zone, month-by-month output against use, money, battery, energy use, how it was worked out, your notes and an "estimate, not a quotation" note. Saved in Downloads/Solar Roof; open or share it from the app.
+- **Address and PDF report**: the tapped house's address is looked up with the phone's own geocoder (free). "Create a PDF report" makes a 2-page A4 report in the app (no outside service): address, prepared for, key figures, the roof from above (a picture from the built-in map, or a plan drawing), the design on your photo, each zone, month-by-month output against use, money, battery, energy use, how it was worked out, your notes and an "estimate, not a quotation" note. Saved in Downloads/My Solar Project; open or share it from the app.
 - **Satellite or photo view of the design**: at the top of the results, swap between the satellite map and your roof photos. The photo view shows the chosen panels (the number on the slider) in perspective on every photo linked to a zone, with the key figures, a panels on/off switch for before-and-after, and the spare spaces if wanted. With no photo yet, it offers to add one to a zone.
 - **Adjust a zone**: pick a corner (numbered buttons, or tap next to it) and it follows the crosshair, snapping to other zones' corners; add a corner after it or delete it; or move the whole zone in 10, 25 or 50 cm steps. Undo, Cancel and Done. A zone linked to a photo stays linked, and obstacles marked on the photo stay on their photo spots.
 - **Start on the map or on a photo**: draw a zone on the satellite map, or outline the slope on a photo of the roof (gutter first) and mark obstacles there, then find the same corners on the map (after 4, the app can place the rest from the photo). Either way the zone is linked to both, so the panels show on the map and on the photo.
-- **Roof photo**: take or choose a photo of a roof slope, touch the zone's corners on it (with a magnifier, two fingers to zoom), and the app lines the zone up with the photo. The panel layout is then drawn on your real roof, and vents, flues, roof windows and chimneys can be marked on the photo; they land in the right place on the zone and the panels move round them. Photos taken in the app are saved in Pictures/Solar Roof.
+- **Roof photo**: take or choose a photo of a roof slope, touch the zone's corners on it (with a magnifier, two fingers to zoom), and the app lines the zone up with the photo. The panel layout is then drawn on your real roof, and vents, flues, roof windows and chimneys can be marked on the photo; they land in the right place on the zone and the panels move round them. Photos taken in the app are saved in Pictures/My Solar Project.
 - **Several zones, each with its own direction**: every slope of the roof is its own zone, with its own direction and pitch. Add as many as you need; tap a zone on the map or in the results list to change it or remove it.
 - **Line up with the photo**: Google's roof data is a true top-down view, but the satellite photo is taken at a slight angle, so roofs in it can sit a metre or two away from Google's outlines. Arrow buttons move the outlines onto the photo; the app remembers the adjustment for other houses within 3 km.
 - **Only my house**: for semis and terraces Google often treats the whole block as one building. Tap the corners of your own roof and panels stay inside that outline.
@@ -21,13 +23,13 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 
 ## Installing on your phone
 
-Every push to `main` builds the app on GitHub. Open the **Releases** page of this repository on your Android phone, tap `solar-roof.apk` under **Assets**, then open the download. Android asks you to allow installs from your browser the first time. Later builds install over the old one.
+Every push to `main` builds the app on GitHub. Open the **Releases** page of this repository on your Android phone, tap `my-solar-project.apk` under **Assets**, then open the download. Android asks you to allow installs from your browser the first time. Later builds install over the old one.
 
 ## Google API key (one-off, about 10 minutes)
 
 The map and the Solar API need a Google Cloud API key. The first launch shows these steps with tappable links.
 
-1. Create a project in the Google Cloud console (for example "Solar Roof").
+1. Create a project in the Google Cloud console (for example "My Solar Project").
 2. Turn on billing for it. Google asks for a card, but each of these APIs has 10,000 free requests a month, so personal use costs nothing.
 3. Enable **Maps JavaScript API** and **Solar API**.
 4. Credentials → Create credentials → API key. Copy it and paste it into the app.

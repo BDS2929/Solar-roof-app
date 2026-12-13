@@ -263,6 +263,20 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
     return y + h + 36;
   }
 
+  /* The app logo in flat colours, size x size points with its top-left at (x, y). */
+  function drawLogo(pdf, x, y, size) {
+    var k = size / 76;
+    function P(px, py) { return [x + (px - 16) * k, y + (py - 16) * k]; }
+    pdf.rect(x, y, size, size, { fill: '#1A347F', r: 17 * k });
+    var sun = [];
+    for (var i = 0; i < 24; i++) { var t = i / 24 * 2 * Math.PI; sun.push(P(69 + 9.5 * Math.cos(t), 35 + 9.5 * Math.sin(t))); }
+    pdf.poly(sun, { fill: '#F8B43A' });
+    pdf.poly([P(32.25, 58), P(32.25, 80.75), P(75.75, 80.75), P(75.75, 58), P(70.25, 58), P(70.25, 75.25), P(37.75, 75.25), P(37.75, 58)], { fill: '#FFFFFF' });
+    pdf.poly([P(49, 65), P(59, 65), P(59, 78), P(49, 78)], { fill: '#FFFFFF' });
+    pdf.poly([P(22, 57), P(54, 30), P(54, 41), P(31, 61)], { fill: '#2E7DE6', stroke: '#FFFFFF', lw: 2.2 * k });
+    pdf.poly([P(54, 30), P(86, 57), P(77, 61), P(54, 41)], { fill: '#2E7DE6', stroke: '#FFFFFF', lw: 2.2 * k });
+  }
+
   function disclaimer(pdf, y) {
     var disc = 'This report is an estimate to help you decide, based on satellite and sun data and the settings in the app. ' +
       'It is not a quotation. Ask an accredited installer (MCS in the UK) to survey the roof, check its structure and shading, ' +
@@ -274,7 +288,7 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
 
   function footer(pdf, i, n) {
     pdf.line(M, H - 34, W - M, H - 34, { color: LINE, lw: 0.6 });
-    pdf.text('Solar Roof · an estimate to guide your decision, not a quotation', M, H - 22, { size: 7.5, color: GREY });
+    pdf.text('My Solar Project · an estimate to guide your decision, not a quotation', M, H - 22, { size: 7.5, color: GREY });
     pdf.text('Page ' + i + ' of ' + n, W - M, H - 22, { size: 7.5, color: GREY, align: 'right' });
   }
 
@@ -286,9 +300,11 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
     // header band
     pdf.rect(0, 0, W, 98, { fill: '#0B0F1A' });
     pdf.rect(0, 98, W, 3, { fill: SUN });
-    pdf.text('Solar roof report', M, 42, { size: 22, bold: true, color: '#FFFFFF' });
-    pdf.para(d.address || 'Address not set', M, 63, W - 2 * M - 110, { size: 10.5, color: '#C9D2E3', lead: 13 });
-    pdf.text(d.date, W - M, 42, { size: 9.5, color: '#9AA6BF', align: 'right' });
+    drawLogo(pdf, M, 22, 36);
+    pdf.text('My Solar Project', M + 46, 33, { size: 9, bold: true, color: '#9AA6BF' });
+    pdf.text('Solar roof report', M + 46, 54, { size: 20, bold: true, color: '#FFFFFF' });
+    pdf.para(d.address || 'Address not set', M + 46, 72, W - 2 * M - 46 - 110, { size: 10, color: '#C9D2E3', lead: 12.5 });
+    pdf.text(d.date, W - M, 33, { size: 9.5, color: '#9AA6BF', align: 'right' });
     var y = 122;
     if (d.preparedFor) { pdf.text('Prepared for ' + d.preparedFor, M, y, { size: 10.5, bold: true }); y += 18; }
 

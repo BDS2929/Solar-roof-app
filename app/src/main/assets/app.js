@@ -1,5 +1,5 @@
 /*
- * Solar Roof - screen logic.
+ * My Solar Project - screen logic.
  * Map (Google Maps JavaScript API, satellite view), roof analysis with the Google Solar API,
  * manual roof tracing, results, settings. Network, geocoding, location and storage go through
  * the Android bridge (window.Android); in a desktop browser a few of these are simply missing.
@@ -153,17 +153,33 @@
 
   /* ------------------------------------------------------------------ setup / maps loading */
 
+  /* The app's logo (a house with a solar roof and the sun), inline so it needs no file. */
+  function logo(size) {
+    var id = 'lg' + Math.random().toString(36).slice(2, 7);
+    return '<svg width="' + size + '" height="' + size + '" viewBox="16 16 76 76" style="flex:none;display:block" aria-hidden="true">' +
+      '<defs><linearGradient id="' + id + 'b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0B1B3F"/><stop offset="1" stop-color="#1E40AF"/></linearGradient>' +
+      '<linearGradient id="' + id + 's" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FDE68A"/><stop offset="1" stop-color="#F59E0B"/></linearGradient>' +
+      '<linearGradient id="' + id + 'p" gradientUnits="userSpaceOnUse" x1="22" y1="30" x2="86" y2="61"><stop offset="0" stop-color="#38BDF8"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>' +
+      '<rect x="16" y="16" width="76" height="76" rx="17" fill="url(#' + id + 'b)"/>' +
+      '<circle cx="69" cy="35" r="9.5" fill="url(#' + id + 's)"/>' +
+      '<path d="M35,58V78H73V58" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<rect x="49" y="65" width="10" height="13" rx="2" fill="#fff"/>' +
+      '<path d="M22,57L54,30L54,41L31,61Z" fill="url(#' + id + 'p)" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>' +
+      '<path d="M54,30L86,57L77,61L54,41Z" fill="url(#' + id + 'p)" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>' +
+      '<path d="M32.67,48L38.67,54.33M43.33,39L46.33,47.67M64.67,39L61.67,47.67M75.33,48L69.33,54.33" stroke="#fff" stroke-opacity="0.6" stroke-width="1.3"/></svg>';
+  }
+
   function showSetup(problem, fixLink) {
     var key = apiKey();
     $('overlay').hidden = false;
     $('overlayBody').innerHTML =
-      '<h2>Connect Google Maps</h2>' +
+      '<div class="row" style="gap:12px;align-items:center;margin-bottom:6px">' + logo(44) + '<div><div class="muted small">My Solar Project</div><h2 style="margin:2px 0 0">Connect Google Maps</h2></div></div>' +
       (problem ? '<div class="notice err">' + esc(problem) +
         (fixLink ? '<div style="margin-top:8px"><span class="a" data-link="' + fixLink + '">Open the Google Cloud page to fix it</span></div>' : '') +
         '</div>' : '') +
       '<p class="muted">The app needs a Google Cloud API key with two APIs turned on. Google asks for a card, but personal use stays inside the free monthly allowance. Each link opens in your browser.</p>' +
       '<ol class="steps">' +
-      '<li><span class="a" data-link="' + CONSOLE + 'projectcreate">Create a project</span> called <b>Solar Roof</b>.</li>' +
+      '<li><span class="a" data-link="' + CONSOLE + 'projectcreate">Create a project</span> called <b>My Solar Project</b>.</li>' +
       '<li><span class="a" data-link="' + CONSOLE + 'billing">Turn on billing</span> for that project.</li>' +
       '<li>Enable <span class="a" data-link="' + CONSOLE + 'apis/library/maps-backend.googleapis.com">Maps JavaScript API</span> and <span class="a" data-link="' + CONSOLE + 'apis/library/solar.googleapis.com">Solar API</span>.</li>' +
       '<li>Go to <span class="a" data-link="' + CONSOLE + 'apis/credentials">Credentials</span> → <b>Create credentials</b> → <b>API key</b>, then copy it.</li>' +
@@ -1362,7 +1378,7 @@
     $('overlayBody').innerHTML =
       '<div class="row"><h2 class="grow">PDF report</h2><button class="btn" id="rpClose">Close</button></div>' +
       '<p class="muted small">A two-page report of this design: the key figures, the roof from above' + (groups.length ? ' and on your photo' : '') +
-      ', each zone, month-by-month output, money, battery and the assumptions. It is saved in Downloads/Solar Roof on this phone.</p>' +
+      ', each zone, month-by-month output, money, battery and the assumptions. It is saved in Downloads/My Solar Project on this phone.</p>' +
       '<label class="f"><span>Address</span><textarea id="rpAddr" rows="2" style="width:100%">' + esc(state.address || state.addressFound || '') + '</textarea></label>' +
       (!state.address && !state.addressFound ? '<p class="muted small" id="rpAddrNote">Looking up the address…</p>' : '') +
       '<label class="f"><span>Prepared for (optional)</span><input id="rpFor" type="text" value="' + esc(getPref('reportFor') || '') + '"></label>' +
@@ -1407,7 +1423,7 @@
       return savePdfFile(name, res.base64).then(function (uri) {
         btn.disabled = false;
         btn.textContent = 'Create the PDF again';
-        out.innerHTML = '<div class="notice" style="margin:0">Saved in Downloads/Solar Roof as <b>' + esc(name) + '</b> (' + plural(res.pages, 'page') + ').</div>' +
+        out.innerHTML = '<div class="notice" style="margin:0">Saved in Downloads/My Solar Project as <b>' + esc(name) + '</b> (' + plural(res.pages, 'page') + ').</div>' +
           (uri ? '<div class="row" style="margin-top:8px"><button class="btn grow" id="rpOpen">Open</button><button class="btn primary grow" id="rpShare">Share</button></div>' : '');
         on('rpOpen', 'click', function () { try { native.openFile(uri); } catch (e) { /* ignore */ } });
         on('rpShare', 'click', function () { try { native.shareFile(uri); } catch (e) { /* ignore */ } });
@@ -2347,7 +2363,7 @@
   function showSettings() {
     $('overlay').hidden = false;
     var key = apiKey();
-    var html = '<div class="row"><h2 class="grow">Settings</h2><button class="btn" id="setClose">Close</button></div>' +
+    var html = '<div class="row" style="gap:12px;align-items:center">' + logo(40) + '<div class="grow"><div class="muted small">My Solar Project</div><h2 style="margin:2px 0 0">Settings</h2></div><button class="btn" id="setClose">Close</button></div>' +
       '<button class="btn block" id="setUsage" style="margin-top:10px">Your energy use: home, car, heat pump, prices</button>';
     FIELDS.forEach(function (g) {
       html += '<h3>' + g[0] + '</h3><div class="grid2">';
@@ -2373,7 +2389,7 @@
       '<h3>Google API key</h3><p class="key muted">' + (key ? esc(key.slice(0, 6)) + '…' + esc(key.slice(-4)) : 'not set') + '</p>' +
       '<button class="btn block" id="setKey">Change API key</button>' +
       '<h3>Map check</h3><div class="diag">' + esc(diagnostics()) + '</div>' +
-      '<p class="muted small" style="margin-top:16px">Solar Roof ' + esc(appVersion()) + '. Roof data © Google. PVGIS © European Union.</p>';
+      '<p class="muted small" style="margin-top:16px">My Solar Project ' + esc(appVersion()) + '. Roof data © Google. PVGIS © European Union.</p>';
     $('overlayBody').innerHTML = html;
     $('overlay').scrollTop = 0;
     on('setClose', 'click', closeSettings);

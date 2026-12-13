@@ -31,7 +31,7 @@ public class App extends Application {
         error.printStackTrace(new PrintWriter(sw));
         String version = "?";
         try { version = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (Throwable ignored) { }
-        return "Solar Roof " + version + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · "
+        return "My Solar Project " + version + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · "
                 + Build.MANUFACTURER + " " + Build.MODEL + "\n\n" + sw;
     }
 
