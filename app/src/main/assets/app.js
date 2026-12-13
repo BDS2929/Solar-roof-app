@@ -492,7 +492,7 @@
 
   function resetAnalysis() {
     clearLayer('pick'); clearLayer('draw'); clearLayer('faces'); clearLayer('clip');
-    state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0;
+    state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0; state.nEdit = false;
     state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face'; state.paidPlace = null;
   }
 
@@ -2083,10 +2083,14 @@
       (!freePeriod() && rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
       '<div class="seg" style="margin-bottom:10px"><button id="viewRoof" class="on">Satellite</button><button id="viewPhoto">Photo</button></div>' +
       '<div class="stats">' +
-      '<div class="stat sun"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span></div>' +
+      '<button class="stat sun tap' + (state.nEdit ? ' on' : '') + '" id="nTile" aria-label="Change the number of panels"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span><i class="edit">' + (state.nEdit ? '✕' : '±') + '</i></button>' +
       '<div class="stat"><b>' + fmt(fin.generation) + '</b><span>kWh a year</span></div>' +
       '<div class="stat good"><b>' + (fin.payback ? fmt(fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div>' +
       '</div>' +
+      (state.nEdit ? '<div class="stepper">' +
+        '<button id="nMinus" aria-label="One panel fewer"' + (n <= 1 ? ' disabled' : '') + '>−</button>' +
+        '<div class="mid"><b>' + plural(n, 'panel') + '</b><span>' + fmt(kwp, 1) + ' kWp · ' + money(fin.cost) + '</span></div>' +
+        '<button id="nPlus" aria-label="One panel more"' + (n >= maxN ? ' disabled' : '') + '>+</button></div>' : '') +
 
 
       '<div class="row" style="margin-top:8px">' +
@@ -2149,6 +2153,9 @@
 
     sheet(html, opts);
 
+    on('nTile', 'click', function () { state.nEdit = !state.nEdit; showResults({ keepScroll: true }); });
+    on('nMinus', 'click', function () { state.n = Math.max(1, n - 1); showResults({ keepScroll: true }); });
+    on('nPlus', 'click', function () { state.n = Math.min(maxN, n + 1); showResults({ keepScroll: true }); });
     on('nSlider', 'input', function () { $('nVal').textContent = $('nSlider').value; });
     on('nSlider', 'change', function () { state.n = +$('nSlider').value; showResults({ keepScroll: true }); });
     Array.prototype.forEach.call(document.querySelectorAll('[data-n]'), function (b) {
