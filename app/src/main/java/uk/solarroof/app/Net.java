@@ -1,5 +1,11 @@
 package uk.solarroof.app;
 
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
+
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -7,12 +13,45 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 /** Plain HTTPS GET used for the Google Solar API and PVGIS. */
 final class Net {
     private Net() {}
 
     static final String UA = "SolarRoof/1.0 (Android)";
+    private static String androidPackage;
+    private static String androidCert;
+
+    /** Remembers the app's package name and signing certificate, sent to Google with each request. */
+    static void init(Context c) {
+        androidPackage = c.getPackageName();
+        androidCert = signingSha1(c);
+    }
+
+    /** SHA-1 of the app's signing certificate, upper-case hex without colons. */
+    @SuppressWarnings("deprecation")
+    static String signingSha1(Context c) {
+        try {
+            PackageManager pm = c.getPackageManager();
+            byte[] cert;
+            if (Build.VERSION.SDK_INT >= 28) {
+                PackageInfo pi = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                Signature[] signers = pi.signingInfo.getApkContentsSigners();
+                cert = signers[0].toByteArray();
+            } else {
+                PackageInfo pi = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNATURES);
+                cert = pi.signatures[0].toByteArray();
+            }
+            byte[] d = MessageDigest.getInstance("SHA-1").digest(cert);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format(Locale.ROOT, "%02X", b));
+            return sb.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
     /** Returns {"status": code, "body": text}. Throws only if the request could not be made at all. */
     static String get(String url) throws Exception {
@@ -25,7 +64,10 @@ final class Net {
             c.setRequestProperty("Accept", "application/json");
             String host = c.getURL().getHost();
             if (host != null && host.endsWith("googleapis.com")) {
-                // Lets a key restricted to the app's web address work for these calls too.
+                // Lets a key restricted to this Android app (package + SHA-1) work for these calls,
+                // and a key restricted to the app's web address too.
+                if (androidPackage != null) c.setRequestProperty("X-Android-Package", androidPackage);
+                if (androidCert != null) c.setRequestProperty("X-Android-Cert", androidCert);
                 c.setRequestProperty("Referer", MainActivity.ORIGIN + "index.html");
             }
             int code = c.getResponseCode();

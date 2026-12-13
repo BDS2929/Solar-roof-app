@@ -3,20 +3,23 @@ plugins {
 }
 
 // Optional: a Google API key from the MAPS_API_KEY repository secret is built in.
-// Without it, the app asks for the key on first launch instead.
+// With it, the map is the native Android Google map (free to show).
+// Without it, the app asks for the key on first launch and uses the web map instead.
 def mapsKey = (System.getenv('MAPS_API_KEY') ?: '').trim().replaceAll('[^A-Za-z0-9_\\-]', '')
 
 android {
     namespace 'uk.solarroof.app'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId 'uk.solarroof.app'
         minSdk 26
-        targetSdk 34
+        targetSdk 36
         versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
         versionName "1.0." + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
         buildConfigField 'String', 'MAPS_API_KEY', '"' + mapsKey + '"'
+        // Same key for the built-in Android map (Maps SDK for Android).
+        manifestPlaceholders = [MAPS_API_KEY: mapsKey]
     }
 
     buildFeatures {
@@ -52,4 +55,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // Native Google map (Maps SDK for Android)
+    implementation 'com.google.android.gms:play-services-maps:20.0.0'
 }

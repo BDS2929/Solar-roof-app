@@ -25,7 +25,17 @@ The map and the Solar API need a Google Cloud API key. The first launch shows th
 4. Credentials → Create credentials → API key. Copy it and paste it into the app.
 5. Recommended: edit the key and add a website restriction for `https://appassets.androidplatform.net/*`, and API restrictions for the two APIs above. You can also set a daily quota on the Solar API (APIs & Services → Solar API → Quotas).
 
-Optional: add the key as a repository secret called `MAPS_API_KEY` (Settings → Secrets and variables → Actions). Builds then include it, so you never type it on the phone.
+### Built-in Android map (recommended)
+
+Add the key as a repository secret called `MAPS_API_KEY` (Settings → Secrets and variables → Actions). Builds then include it, so you never type it on the phone, and the map becomes the native Android Google map (Maps SDK for Android), which Google does not charge for, however many times it loads. Without the secret the app uses the web map (Maps JavaScript API, 10,000 free loads a month).
+
+For the built-in map, also:
+
+1. Enable **Maps SDK for Android** in the same Google Cloud project.
+2. Either leave the key without an application restriction, or restrict it to **Android apps** with package `uk.solarroof.app` and SHA-1 `5F:AD:35:E9:FF:98:ED:D1:76:81:14:5E:F2:BC:23:C0:34:B4:64:F8` (the signing key in this repository). The app sends its package and SHA-1 with each Solar API request, so the Solar API works with that restriction too.
+3. API restrictions: Maps SDK for Android and Solar API (plus Maps JavaScript API if you keep the web map as a fallback).
+
+The app targets Android 16 (API level 36): it draws edge to edge under the status and navigation bars and uses the predictive back gesture.
 
 ## How the numbers are worked out
 

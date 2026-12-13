@@ -263,16 +263,27 @@
     var android = (ua.match(/Android ([\d.]+)/) || [])[1] || '?';
     var lines = [
       'App ' + appVersion() + ' · Android ' + android + ' · WebView ' + chrome,
-      'Maps API ' + ((window.google && google.maps && google.maps.version) || 'not loaded') + ' · ready ' + mapsReady + ' · tiles ' + tilesOk,
+      (gm && gm.native ? 'Native Google map (Maps SDK for Android) · status ' + nativeStatus()
+        : 'Maps API ' + ((window.google && google.maps && google.maps.version) || 'not loaded')) + ' · ready ' + mapsReady + ' · tiles ' + tilesOk,
       'Map area ' + el.clientWidth + '×' + el.clientHeight + ' · type ' + (map ? map.getMapTypeId() : '-') + ' · zoom ' + (map ? map.getZoom() : '-'),
       'Online ' + navigator.onLine + ' · key ' + (apiKey() ? apiKey().slice(0, 8) + '…' : 'none')
     ];
+    if (gm && gm.native) {
+      var log = '';
+      try { log = (native.mapLog && native.mapLog()) || ''; } catch (e) { log = ''; }
+      if (log) lines.push('Map log:\n' + log.trim());
+    }
     return lines.concat(mapErrors.slice(-3)).join('\n');
+  }
+
+  function nativeStatus() {
+    try { return (native.mapStatus && native.mapStatus()) || '?'; } catch (e) { return '?'; }
   }
 
   function tileProblem() {
     sheet('<h2>The satellite picture has not loaded</h2>' +
-      '<div class="notice warn">The map started, but Google sent no picture within 15 seconds.</div>' +
+      '<div class="notice warn">The map started, but Google sent no picture within 15 seconds.' +
+      (gm && gm.native ? ' For the built-in Android map, check that <b>Maps SDK for Android</b> is enabled for your key, and that any app restriction on the key lists package <span class="key">uk.solarroof.app</span> with this app\'s SHA-1.' : '') + '</div>' +
       '<p class="small">Take a screenshot of this and send it to Claude. You can also try the street map to see if any map loads.</p>' +
       '<div class="diag">' + esc(diagnostics()) + '</div>' +
       '<div class="row" style="margin-top:10px"><button class="btn grow" id="tryRoad">Try the street map</button>' +
@@ -372,7 +383,7 @@
           toast('Search is not available on this phone. Zoom in and tap the house instead.', 5000);
         }
       });
-    } catch (e) { toast('Search failed. Zoom in and tap the house instead.'); }
+    } catch (e) { toast('Search is not available on this phone. Zoom in and tap the house instead.', 5000); }
   }
 
   function goTo(r) {
@@ -511,7 +522,8 @@
     var b = new gm.LatLngBounds();
     pts.forEach(function (p) { b.extend(p); });
     var sh = $('sheet'), covered = sh.classList.contains('hidden') ? 0 : sh.getBoundingClientRect().height;
-    map.fitBounds(b, { top: 76, bottom: Math.round(covered) + 16, left: 24, right: 24 });
+    var safeTop = (window.__safe && window.__safe.top) || 0;
+    map.fitBounds(b, { top: 76 + safeTop, bottom: Math.round(covered) + 16, left: 24, right: 24 });
     var once = gm.event && gm.event.addListenerOnce ? gm.event.addListenerOnce : null;
     var clamp = function () { if (map.getZoom() > maxImageryZoom) map.setZoom(maxImageryZoom); };
     if (once) once(map, 'idle', clamp); else setTimeout(clamp, 300);
@@ -569,10 +581,15 @@
       layers.faces.push(f.overlay);
       if (!f.auto || editing) {
         var c = S.centroidLL(f.points), pr = S.projection(c.lat, c.lng), A = f.azimuth * Math.PI / 180;
-        var tip = pr.toLL({ x: Math.sin(A) * 2.5, y: Math.cos(A) * 2.5 });
+        var at = function (along, side) {
+          return pr.toLL({ x: Math.sin(A) * along + Math.cos(A) * side, y: Math.cos(A) * along - Math.sin(A) * side });
+        };
         layers.faces.push(new gm.Polyline({
-          map: map, path: [c, tip], clickable: false, strokeColor: '#FFFFFF', strokeWeight: 2, zIndex: 5,
-          icons: [{ icon: { path: gm.SymbolPath.FORWARD_CLOSED_ARROW, scale: 3, strokeColor: '#FFFFFF', fillColor: '#FFFFFF', fillOpacity: 1 }, offset: '100%' }]
+          map: map, path: [c, at(1.9, 0)], clickable: false, strokeColor: '#FFFFFF', strokeWeight: 2, zIndex: 5
+        }));
+        layers.faces.push(new gm.Polygon({
+          map: map, paths: [at(2.7, 0), at(1.8, 0.45), at(1.8, -0.45)], clickable: false, zIndex: 5,
+          strokeColor: '#FFFFFF', strokeWeight: 1, fillColor: '#FFFFFF', fillOpacity: 1
         }));
       }
       (f.layout ? f.layout.panels : []).forEach(function (p) {
@@ -685,10 +702,11 @@
   function drawClip() {
     clearLayer('clip');
     if (!state.clip) return;
-    layers.clip.push(new gm.Polyline({
-      map: map, path: state.clip.concat([state.clip[0]]), clickable: false, zIndex: 6,
-      strokeOpacity: 0, icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#FFFFFF', scale: 2.5 }, offset: '0', repeat: '10px' }]
-    }));
+    var path = state.clip.concat([state.clip[0]]);
+    layers.clip.push(new gm.Polyline(gm.native
+      ? { map: map, path: path, clickable: false, zIndex: 6, strokeColor: '#FFFFFF', strokeWeight: 2, dashed: true }
+      : { map: map, path: path, clickable: false, zIndex: 6, strokeOpacity: 0,
+          icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#FFFFFF', scale: 2.5 }, offset: '0', repeat: '10px' }] }));
   }
 
   /* Chosen panels solid, spare spaces faint. */
@@ -1407,5 +1425,11 @@
   window.__solarApp = { state: state, settings: function () { return settings; }, showResults: showResults };
 
   var key = apiKey();
-  if (!key) showSetup(null); else loadMaps(key);
+  if (window.NativeMaps && window.NativeMaps.available) {
+    // Built-in Android map (key built into the app); the web map is not loaded at all.
+    gm = window.NativeMaps.gm;
+    mapTimer = setTimeout(function () { if (!mapsReady) mapProblem('The built-in map did not start.'); }, 25000);
+    try { initMap(); } catch (e) { mapProblem('The built-in map could not start: ' + e.message); }
+  } else if (!key) showSetup(null);
+  else loadMaps(key);
 })();

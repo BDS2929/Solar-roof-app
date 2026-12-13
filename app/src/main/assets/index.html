@@ -6,6 +6,10 @@
 <title>Solar Roof</title>
 <style>
   :root {
+    --safe-top: 0px;
+    --safe-bottom: 0px;
+    --safe-left: 0px;
+    --safe-right: 0px;
     --ink: #F4F6FB;
     --muted: #9AA6BF;
     --line: rgba(255,255,255,0.10);
@@ -25,6 +29,9 @@
     font: 15px/1.4 Roboto, "Segoe UI", system-ui, sans-serif; }
   button, input, select { font: inherit; color: inherit; }
   #map { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #1A2233; }
+  /* Built-in Android map: it is drawn underneath, so the page is see-through */
+  html.native, html.native body { background: transparent; }
+  html.native #map { display: none; }
 
   /* crosshair for placing corners: always at the exact centre of the map */
   #cross { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; z-index: 3; pointer-events: none; }
@@ -38,7 +45,7 @@
   #cross.snap .line .dot { fill: #43D17A; }
 
   /* top bar */
-  #bar { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 8px; z-index: 5; }
+  #bar { position: absolute; top: calc(10px + var(--safe-top)); left: calc(10px + var(--safe-left)); right: calc(10px + var(--safe-right)); display: flex; gap: 8px; z-index: 5; }
   #searchForm { flex: 1; display: flex; background: var(--panel); border-radius: 14px; border: 1px solid var(--line);
     box-shadow: 0 6px 20px rgba(0,0,0,.35); overflow: hidden; }
   #q { flex: 1; min-width: 0; border: 0; background: transparent; padding: 12px 14px; outline: none; }
@@ -49,7 +56,7 @@
   .icon svg { width: 22px; height: 22px; stroke: var(--ink); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
   /* toast */
-  #toast { position: absolute; left: 50%; top: 66px; transform: translateX(-50%); z-index: 6; max-width: calc(100% - 24px);
+  #toast { position: absolute; left: 50%; top: calc(66px + var(--safe-top)); transform: translateX(-50%); z-index: 6; max-width: calc(100% - 24px);
     background: rgba(13,19,33,.92); border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px;
     font-size: 13.5px; color: var(--ink); opacity: 0; pointer-events: none; transition: opacity .25s; text-align: center; }
   #toast.show { opacity: 1; }
@@ -58,14 +65,14 @@
   #sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; background: var(--panel);
     border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); border-top: 1px solid var(--line);
     box-shadow: 0 -10px 30px rgba(0,0,0,.4); max-height: 62vh; display: flex; flex-direction: column; transition: max-height .25s; }
-  #sheet.collapsed { max-height: 132px; }
+  #sheet.collapsed { max-height: calc(132px + var(--safe-bottom)); }
   #sheet.collapsed #sheetBody { overflow: hidden; }
   #sheet.hidden { display: none; }
   #grab { flex: none; padding: 8px 0 6px; display: grid; place-items: center; gap: 4px; }
   #grab::before { content: ""; width: 42px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.25); }
   #grab::after { content: attr(data-label); font-size: 12px; font-weight: 600; color: var(--sun); letter-spacing: .02em; }
   #grab:not([data-label])::after, #grab[data-label=""]::after { display: none; }
-  #sheetBody { overflow-y: auto; padding: 4px 16px 18px; -webkit-overflow-scrolling: touch; }
+  #sheetBody { overflow-y: auto; padding: 4px calc(16px + var(--safe-right)) calc(18px + var(--safe-bottom)) calc(16px + var(--safe-left)); -webkit-overflow-scrolling: touch; }
   h2 { font-size: 18px; margin: 2px 0 6px; font-weight: 600; }
   h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
   p { margin: 6px 0; }
@@ -124,7 +131,7 @@
   /* full-screen overlay (setup + settings) */
   #overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; background: var(--panel-solid); overflow-y: auto; }
   #overlay[hidden] { display: none; }
-  #overlayBody { padding: 18px 18px 40px; max-width: 640px; margin: 0 auto; }
+  #overlayBody { padding: calc(18px + var(--safe-top)) 18px calc(40px + var(--safe-bottom)); max-width: 640px; margin: 0 auto; }
   .steps { padding-left: 20px; margin: 8px 0; }
   .steps li { margin: 8px 0; }
   a, .a { color: var(--sun); text-decoration: none; font-weight: 600; }
@@ -177,6 +184,7 @@
 <section id="overlay" hidden><div id="overlayBody"></div></section>
 
 <script src="solar.js"></script>
+<script src="nativemap.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

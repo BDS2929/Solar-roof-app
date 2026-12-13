@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.location.Address;
 import android.location.Geocoder;
@@ -17,7 +18,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
@@ -28,16 +32,39 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedDispatcher;
+
+import com.google.android.gms.maps.CameraUpdateFactory;
+import com.google.android.gms.maps.GoogleMap;
+import com.google.android.gms.maps.GoogleMapOptions;
+import com.google.android.gms.maps.MapView;
+import com.google.android.gms.maps.UiSettings;
+import com.google.android.gms.maps.model.CameraPosition;
+import com.google.android.gms.maps.model.Circle;
+import com.google.android.gms.maps.model.CircleOptions;
+import com.google.android.gms.maps.model.Dash;
+import com.google.android.gms.maps.model.Gap;
+import com.google.android.gms.maps.model.LatLng;
+import com.google.android.gms.maps.model.PatternItem;
+import com.google.android.gms.maps.model.Polygon;
+import com.google.android.gms.maps.model.PolygonOptions;
+import com.google.android.gms.maps.model.Polyline;
+import com.google.android.gms.maps.model.PolylineOptions;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,26 +74,43 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * One screen: a WebView showing the app (map, roof analysis, results).
- * The page is served from https://appassets.androidplatform.net/ out of the app's assets, so it has a
- * proper web address that Google Maps accepts and that an API key can be restricted to.
+ * One screen. Underneath: the native Google map (Maps SDK for Android) when the app was built
+ * with a key. On top: a see-through WebView with the controls, roof analysis and results,
+ * served from https://appassets.androidplatform.net/ out of the app's assets. Without a built-in
+ * key the WebView shows the web version of Google Maps instead, as before.
  */
 public class MainActivity extends Activity {
     static final String HOST = "appassets.androidplatform.net";
     static final String ORIGIN = "https://" + HOST + "/";
     private static final String TAG = "SolarRoof";
+    private static final String MAP_STATE = "map-state";
     private static final int REQ_LOCATION = 7;
 
+    private TouchRouter root;
     private WebView web;
+    private MapView mapView;
+    private GoogleMap gmap;
+    private String mapStatus = "not used";
     private SharedPreferences prefs;
+    private float density = 1f;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private String pendingLocateId;
+
+    // Map work that arrives before the map is ready
+    private final List<JSONObject> pendingOps = new ArrayList<>();
+    private JSONObject pendingCamera;
+    private String mapType = "satellite";
+    private final Map<String, Object> shapes = new HashMap<>();
+    private long lastMoveEvent;
+    private volatile String insetsJson = "{}";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("solar-roof", MODE_PRIVATE);
+        density = getResources().getDisplayMetrics().density;
+        Net.init(this);
 
         String crash = App.readCrash(this);
         if (crash != null) {
@@ -75,8 +119,32 @@ public class MainActivity extends Activity {
         }
 
         try {
+            root = new TouchRouter(this);
+            root.setBackgroundColor(0xFF0B0F1A);
+
+            if (BuildConfig.MAPS_API_KEY.length() > 0) {
+                try {
+                    GoogleMapOptions o = new GoogleMapOptions()
+                            .mapType(GoogleMap.MAP_TYPE_SATELLITE)
+                            .compassEnabled(false)
+                            .mapToolbarEnabled(false)
+                            .zoomControlsEnabled(false)
+                            .rotateGesturesEnabled(false)
+                            .tiltGesturesEnabled(false);
+                    mapView = new MapView(this, o);
+                    mapView.onCreate(savedInstanceState != null ? savedInstanceState.getBundle(MAP_STATE) : null);
+                    root.addView(mapView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    mapView.getMapAsync(this::onMapReady);
+                    mapStatus = "starting";
+                } catch (Throwable t) {
+                    mapView = null;
+                    mapStatus = "failed: " + t;
+                    Log.w(TAG, "Native map unavailable", t);
+                }
+            }
+
             web = new WebView(this);
-            setContentView(web);
+            if (mapView != null) web.setBackgroundColor(Color.TRANSPARENT);
             WebSettings s = web.getSettings();
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
@@ -119,12 +187,412 @@ public class MainActivity extends Activity {
                 }
             });
             web.addJavascriptInterface(new Bridge(), "Android");
+            root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            root.map = mapView;
+            root.web = web;
+            setContentView(root);
+            setUpEdgeToEdge();
+            if (Build.VERSION.SDK_INT >= 33) BackApi33.register(this);
             web.loadUrl(ORIGIN + "index.html");
         } catch (Throwable t) {
             web = null;
             showReport("The screen could not start (Android System WebView may be updating or switched off). Take a screenshot and send it to Claude.", App.describe(this, t));
         }
     }
+
+    /* ------------------------------------------------------------------ lifecycle (the map needs every step) */
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (mapView != null) mapView.onStart();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mapView != null) mapView.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (mapView != null) mapView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (mapView != null) mapView.onStop();
+        super.onStop();
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (mapView != null) mapView.onLowMemory();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (mapView != null) {
+            Bundle b = out.getBundle(MAP_STATE);
+            if (b == null) {
+                b = new Bundle();
+                out.putBundle(MAP_STATE, b);
+            }
+            mapView.onSaveInstanceState(b);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mapView != null) {
+            try { mapView.onDestroy(); } catch (Throwable ignored) { }
+        }
+        super.onDestroy();
+        executor.shutdownNow();
+        if (web != null) {
+            try { web.destroy(); } catch (Throwable ignored) { }
+            web = null;
+        }
+    }
+
+    /* ------------------------------------------------------------------ Android 15+ edge-to-edge screens */
+
+    @SuppressWarnings("deprecation")
+    private void setUpEdgeToEdge() {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+        } else {
+            w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+        }
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            applyInsets(insets);
+            return insets;
+        });
+        root.requestApplyInsets();
+    }
+
+    /** Tells the page how much room the status bar, navigation bar and keyboard take. */
+    @SuppressWarnings("deprecation")
+    private void applyInsets(WindowInsets insets) {
+        int top, bottom, left, right, ime = 0;
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            android.graphics.Insets kb = insets.getInsets(WindowInsets.Type.ime());
+            top = bars.top;
+            bottom = bars.bottom;
+            left = bars.left;
+            right = bars.right;
+            ime = kb.bottom;
+        } else {
+            top = insets.getSystemWindowInsetTop();
+            bottom = insets.getSystemWindowInsetBottom();
+            left = insets.getSystemWindowInsetLeft();
+            right = insets.getSystemWindowInsetRight();
+            int stable = insets.getStableInsetBottom();
+            if (bottom > stable + 100 * density) {
+                ime = bottom;
+                bottom = stable;
+            }
+        }
+        // With the keyboard up, only the web screen shrinks (so text boxes can scroll into view).
+        if (web != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) web.getLayoutParams();
+            int margin = Math.max(0, ime);
+            if (lp != null && lp.bottomMargin != margin) {
+                lp.bottomMargin = margin;
+                web.setLayoutParams(lp);
+            }
+        }
+        try {
+            JSONObject o = new JSONObject();
+            o.put("top", top / density);
+            o.put("bottom", (ime > 0 ? 0 : bottom) / density);
+            o.put("left", left / density);
+            o.put("right", right / density);
+            insetsJson = o.toString();
+            js("window.__insets && window.__insets(" + o.getDouble("top") + "," + o.getDouble("bottom") + ","
+                    + o.getDouble("left") + "," + o.getDouble("right") + ")");
+        } catch (Exception ignored) {
+        }
+    }
+
+    /* ------------------------------------------------------------------ back gesture */
+
+    /** Android 13+: the back gesture is delivered here (Android 16 no longer calls onBackPressed). */
+    static final class BackApi33 {
+        static void register(MainActivity a) {
+            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, a::handleBack);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBack();
+    }
+
+    void handleBack() {
+        final WebView w = web;
+        if (w == null) { finish(); return; }
+        try {
+            w.evaluateJavascript("(window.onBack && window.onBack()) ? 'yes' : 'no'", value -> {
+                if (value == null || !value.contains("yes")) finish();
+            });
+        } catch (Throwable t) {
+            finish();
+        }
+    }
+
+    /* ------------------------------------------------------------------ native map */
+
+    private void onMapReady(GoogleMap m) {
+        gmap = m;
+        mapStatus = "ready";
+        try {
+            UiSettings ui = m.getUiSettings();
+            ui.setCompassEnabled(false);
+            ui.setMapToolbarEnabled(false);
+            ui.setZoomControlsEnabled(false);
+            ui.setRotateGesturesEnabled(false);
+            ui.setTiltGesturesEnabled(false);
+            ui.setIndoorLevelPickerEnabled(false);
+            m.setIndoorEnabled(false);
+            m.setBuildingsEnabled(false);
+        } catch (Throwable ignored) {
+        }
+        setMapType(mapType);
+        m.setOnMapClickListener(p -> emit("click", latLngJson(p, -1, -1)));
+        m.setOnCameraMoveListener(() -> {
+            long now = System.currentTimeMillis();
+            if (now - lastMoveEvent < 30) return;
+            lastMoveEvent = now;
+            emitCamera("move");
+        });
+        m.setOnCameraIdleListener(() -> emitCamera("idle"));
+        m.setOnMapLoadedCallback(() -> {
+            mapStatus = "ready, picture loaded";
+            emit("loaded", "{}");
+        });
+        m.setOnPolygonClickListener(p -> {
+            Object tag = p.getTag();
+            if (tag != null) emit("shape", "{\"id\":" + JSONObject.quote(tag.toString()) + "}");
+        });
+        if (pendingCamera != null) {
+            moveCamera(pendingCamera);
+            pendingCamera = null;
+        }
+        for (JSONObject op : pendingOps) applyOp(op);
+        pendingOps.clear();
+    }
+
+    private void emitCamera(String type) {
+        if (gmap == null) return;
+        CameraPosition c = gmap.getCameraPosition();
+        float max = -1;
+        try { max = gmap.getMaxZoomLevel(); } catch (Throwable ignored) { }
+        emit(type, latLngJson(c.target, c.zoom, max));
+    }
+
+    private static String latLngJson(LatLng p, float zoom, float maxZoom) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("lat", p.latitude);
+            o.put("lng", p.longitude);
+            if (zoom >= 0) o.put("zoom", zoom);
+            if (maxZoom > 0) o.put("maxZoom", maxZoom);
+            return o.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private void emit(String type, String json) {
+        js("window.__map && window.__map(" + JSONObject.quote(type) + "," + JSONObject.quote(json) + ")");
+    }
+
+    private void setMapType(String t) {
+        mapType = t == null ? "satellite" : t;
+        if (gmap == null) return;
+        int type = GoogleMap.MAP_TYPE_SATELLITE;
+        if ("hybrid".equals(mapType)) type = GoogleMap.MAP_TYPE_HYBRID;
+        else if ("roadmap".equals(mapType)) type = GoogleMap.MAP_TYPE_NORMAL;
+        gmap.setMapType(type);
+    }
+
+    private void moveCamera(JSONObject o) {
+        if (gmap == null) { pendingCamera = o; return; }
+        try {
+            LatLng target = new LatLng(o.getDouble("lat"), o.getDouble("lng"));
+            CameraPosition pos = new CameraPosition(target, (float) o.getDouble("zoom"), 0f, 0f);
+            gmap.moveCamera(CameraUpdateFactory.newCameraPosition(pos));
+        } catch (Exception e) {
+            Log.w(TAG, "camera", e);
+        }
+    }
+
+    private static List<LatLng> points(JSONArray a) throws Exception {
+        List<LatLng> out = new ArrayList<>();
+        if (a == null) return out;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject p = a.getJSONObject(i);
+            out.add(new LatLng(p.getDouble("lat"), p.getDouble("lng")));
+        }
+        return out;
+    }
+
+    private List<PatternItem> dashes() {
+        return Arrays.asList(new Dash(8 * density), new Gap(6 * density));
+    }
+
+    private void applyOp(JSONObject op) {
+        if (gmap == null) { pendingOps.add(op); return; }
+        try {
+            String kind = op.getString("op");
+            if ("remove".equals(kind)) {
+                removeShape(shapes.remove(op.getString("id")));
+                return;
+            }
+            JSONObject s = op.getJSONObject("s");
+            String id = s.getString("id");
+            Object existing = shapes.get(id);
+            if ("set".equals(kind) && existing != null) {
+                updateShape(existing, s);
+                return;
+            }
+            if (existing != null) removeShape(existing);
+            Object created = createShape(s);
+            if (created != null) shapes.put(id, created);
+        } catch (Exception e) {
+            Log.w(TAG, "map op", e);
+        }
+    }
+
+    private Object createShape(JSONObject s) throws Exception {
+        String type = s.getString("kind");
+        float width = (float) s.optDouble("width", 1) * density;
+        float z = (float) s.optDouble("z", 0);
+        if ("polygon".equals(type)) {
+            List<LatLng> pts = points(s.optJSONArray("points"));
+            if (pts.size() < 3) return null;
+            Polygon p = gmap.addPolygon(new PolygonOptions().addAll(pts)
+                    .strokeColor(s.getInt("stroke")).strokeWidth(width).fillColor(s.getInt("fill"))
+                    .zIndex(z).clickable(s.optBoolean("click")));
+            p.setTag(s.getString("id"));
+            return p;
+        }
+        if ("line".equals(type)) {
+            List<LatLng> pts = points(s.optJSONArray("points"));
+            if (pts.size() < 2) return null;
+            PolylineOptions o = new PolylineOptions().addAll(pts).color(s.getInt("stroke")).width(width).zIndex(z).clickable(false);
+            if (s.optBoolean("dashed")) o.pattern(dashes());
+            return gmap.addPolyline(o);
+        }
+        if ("circle".equals(type)) {
+            JSONObject c = s.getJSONObject("center");
+            return gmap.addCircle(new CircleOptions().center(new LatLng(c.getDouble("lat"), c.getDouble("lng")))
+                    .radius(s.optDouble("radius", 1)).strokeColor(s.getInt("stroke")).strokeWidth(width)
+                    .fillColor(s.getInt("fill")).zIndex(z).clickable(false));
+        }
+        return null;
+    }
+
+    private void updateShape(Object shape, JSONObject s) throws Exception {
+        float width = (float) s.optDouble("width", 1) * density;
+        float z = (float) s.optDouble("z", 0);
+        if (shape instanceof Polygon) {
+            Polygon p = (Polygon) shape;
+            List<LatLng> pts = points(s.optJSONArray("points"));
+            if (pts.size() >= 3) p.setPoints(pts);
+            p.setStrokeColor(s.getInt("stroke"));
+            p.setStrokeWidth(width);
+            p.setFillColor(s.getInt("fill"));
+            p.setZIndex(z);
+            p.setClickable(s.optBoolean("click"));
+        } else if (shape instanceof Polyline) {
+            Polyline l = (Polyline) shape;
+            List<LatLng> pts = points(s.optJSONArray("points"));
+            if (pts.size() >= 2) l.setPoints(pts);
+            l.setColor(s.getInt("stroke"));
+            l.setWidth(width);
+            l.setZIndex(z);
+            l.setPattern(s.optBoolean("dashed") ? dashes() : null);
+        } else if (shape instanceof Circle) {
+            Circle c = (Circle) shape;
+            JSONObject ctr = s.getJSONObject("center");
+            c.setCenter(new LatLng(ctr.getDouble("lat"), ctr.getDouble("lng")));
+            c.setRadius(s.optDouble("radius", 1));
+            c.setStrokeColor(s.getInt("stroke"));
+            c.setStrokeWidth(width);
+            c.setFillColor(s.getInt("fill"));
+            c.setZIndex(z);
+        }
+    }
+
+    private static void removeShape(Object shape) {
+        if (shape instanceof Polygon) ((Polygon) shape).remove();
+        else if (shape instanceof Polyline) ((Polyline) shape).remove();
+        else if (shape instanceof Circle) ((Circle) shape).remove();
+    }
+
+    /** Web controls report where they are; the map keeps its Google logo just above the bottom panel. */
+    private void setUiRects(String json) {
+        try {
+            JSONArray a = new JSONArray(json);
+            float[][] r = new float[a.length()][];
+            float sheetTop = -1;
+            int h = root.getHeight();
+            for (int i = 0; i < a.length(); i++) {
+                JSONArray q = a.getJSONArray(i);
+                r[i] = new float[]{(float) q.getDouble(0) * density, (float) q.getDouble(1) * density,
+                        (float) q.getDouble(2) * density, (float) q.getDouble(3) * density};
+                boolean touchesBottom = r[i][3] >= h - 4 * density;
+                boolean fullScreen = r[i][1] <= 4 * density && touchesBottom;
+                if (touchesBottom && !fullScreen) sheetTop = r[i][1];
+            }
+            root.setRects(r);
+            if (gmap != null && h > 0) {
+                // Equal top and bottom padding keeps the map centre (the crosshair) in the middle of the screen.
+                int pad = sheetTop < 0 ? 0 : (int) Math.min(h - sheetTop, h * 0.45f);
+                gmap.setPadding(0, pad, 0, pad);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "ui rects", e);
+        }
+    }
+
+    /** Recent lines from the map's own log, e.g. why Google refused the key. */
+    private String mapLog() {
+        StringBuilder out = new StringBuilder();
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "600", "-v", "brief"});
+            List<String> keep = new ArrayList<>();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String l = line.toLowerCase(Locale.ROOT);
+                    if ((l.contains("maps") || l.contains("api key") || l.contains("authoriz"))
+                            && (l.contains("api") || l.contains("auth") || l.contains("key") || l.contains("error") || l.contains("fail"))) {
+                        keep.add(line);
+                    }
+                }
+            }
+            for (int i = Math.max(0, keep.size() - 8); i < keep.size(); i++) out.append(keep.get(i)).append('\n');
+        } catch (Throwable t) {
+            out.append("log unavailable: ").append(t.getMessage());
+        }
+        return out.toString();
+    }
+
+    /* ------------------------------------------------------------------ assets, errors, links */
 
     /** Serves files from the app's assets folder for the appassets web address. */
     private WebResourceResponse serveAsset(String path) {
@@ -158,35 +626,12 @@ public class MainActivity extends Activity {
         return "application/octet-stream";
     }
 
-    @Override
-    public void onBackPressed() {
-        final WebView w = web;
-        if (w == null) { finish(); return; }
-        try {
-            w.evaluateJavascript("(window.onBack && window.onBack()) ? 'yes' : 'no'", value -> {
-                if (value == null || !value.contains("yes")) finish();
-            });
-        } catch (Throwable t) {
-            finish();
-        }
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        executor.shutdownNow();
-        if (web != null) {
-            try { web.destroy(); } catch (Throwable ignored) { }
-            web = null;
-        }
-    }
-
     /** Plain screen (no WebView) showing an error report with Try again and Share buttons. */
     private void showReport(String intro, final String report) {
         int pad = (int) (16 * getResources().getDisplayMetrics().density);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, pad * 2, pad, pad);
+        box.setPadding(pad, pad * 3, pad, pad * 3);
 
         TextView head = new TextView(this);
         head.setText(intro);
@@ -232,14 +677,17 @@ public class MainActivity extends Activity {
         try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Throwable ignored) { }
     }
 
-    /** Sends a result back to the page: window.__native(id, ok, data). */
-    private void reply(final String id, final boolean ok, final String data) {
-        final String code = "window.__native && window.__native(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(data == null ? "" : data) + ")";
+    private void js(final String code) {
         main.post(() -> {
             WebView w = web;
             if (w == null) return;
             try { w.evaluateJavascript(code, null); } catch (Throwable ignored) { }
         });
+    }
+
+    /** Sends a result back to the page: window.__native(id, ok, data). */
+    private void reply(final String id, final boolean ok, final String data) {
+        js("window.__native && window.__native(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(data == null ? "" : data) + ")");
     }
 
     /* ------------------------------------------------------------------ location */
@@ -432,6 +880,61 @@ public class MainActivity extends Activity {
                     reply(id, false, String.valueOf(t.getMessage()));
                 }
             });
+        }
+
+        /* ---- native map ---- */
+
+        @JavascriptInterface
+        public boolean nativeMap() {
+            return mapView != null;
+        }
+
+        @JavascriptInterface
+        public String mapStatus() {
+            return mapStatus;
+        }
+
+        @JavascriptInterface
+        public String mapLog() {
+            return MainActivity.this.mapLog();
+        }
+
+        @JavascriptInterface
+        public String insets() {
+            return insetsJson;
+        }
+
+        @JavascriptInterface
+        public void mapOps(final String json) {
+            runOnUiThread(() -> {
+                try {
+                    JSONArray a = new JSONArray(json);
+                    for (int i = 0; i < a.length(); i++) applyOp(a.getJSONObject(i));
+                } catch (Exception e) {
+                    Log.w(TAG, "map ops", e);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void camera(final String json) {
+            runOnUiThread(() -> {
+                try {
+                    moveCamera(new JSONObject(json));
+                } catch (Exception e) {
+                    Log.w(TAG, "camera", e);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void mapType(final String type) {
+            runOnUiThread(() -> setMapType(type));
+        }
+
+        @JavascriptInterface
+        public void uiRects(final String json) {
+            runOnUiThread(() -> setUiRects(json));
         }
     }
 }
