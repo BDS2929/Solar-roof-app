@@ -78,7 +78,7 @@
     pvgisBusy: {},
     shift: { e: 0, n: 0 }, // metres Google's outlines are moved to sit on the photo
     clip: null,           // outline of the user's own roof, or null
-    drawTarget: 'face',   // what the corner taps are for: 'face', 'clip', 'obstacle' (an area), 'dot', or 'match' (a photo outline found on the map)
+    drawTarget: 'face',   // what the corner taps are for: 'face', 'clip', 'obstacle' (an area), 'dot', 'match' (a photo outline found on the map) or 'adjust'
     photoDraft: null,     // a zone outlined on a photo, waiting to be found on the map
     dotRadius: 0.35       // clear radius for the next obstacle dot, m
   };
@@ -420,6 +420,7 @@
 
   var CROSS_TIP = 'Move the map so the crosshair sits on the corner, then tap Add corner';
   function onMapTap(p) {
+    if (state.mode === 'drawing' && state.drawTarget === 'adjust') { adjustTap(p); return; }
     if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
     if (state.mode === 'loading') return;
     if (state.mode === 'align') { toast('Use the arrows to move the outlines'); return; }
@@ -743,6 +744,7 @@
   }
 
   function onFaceTap(f, e) {
+    if (state.mode === 'drawing' && state.drawTarget === 'adjust') { toast('Pick a corner with the numbers below, or tap right next to it'); return; }
     if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
     var i = state.faces.indexOf(f);
     if (i >= 0) { state.editing = i; showFaceEditor(); setTimeout(function () { fitRoof(f); }, 280); }
@@ -791,6 +793,7 @@
   var rubber = null, rubberClose = null;
   function updateRubber() {
     if (!map || !gm) return;
+    if (state.mode === 'drawing' && state.drawTarget === 'adjust') { updateAdjust(); return; }
     var drawing = state.mode === 'drawing';
     if (!rubber) {
       rubber = new gm.Polyline({ clickable: false, strokeColor: '#FFFFFF', strokeOpacity: 0.9, strokeWeight: 2, zIndex: 7 });
@@ -832,6 +835,7 @@
 
   function renderDrawSheet() {
     if (state.drawTarget === 'match') { renderMatchSheet(); return; }
+    if (state.drawTarget === 'adjust') { renderAdjustSheet(); return; }
     var n = state.drawPts.length, clip = state.drawTarget === 'clip', obs = state.drawTarget === 'obstacle';
     var tip = obs
       ? 'Put the crosshair on each corner of the <span class="hl">roof window, chimney or dormer</span> and tap Add corner. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.'
@@ -892,6 +896,7 @@
     var target = state.drawTarget;
     state.drawTarget = 'face';
     if ((target === 'obstacle' || target === 'dot') && state.faces[state.editing]) { showFaceEditor(); return; }
+    if (target === 'adjust') { cancelAdjust(); return; }
     if (target === 'match') { state.photoDraft = null; state.mode = state.faces.length ? 'results' : 'picked'; backFromPhotoStart(); return; }
     if (state.faces.length) { state.mode = 'results'; showResults(); }
     else { state.mode = 'picked'; pick(state.pick, state.pick && state.pick.label); }
@@ -1012,6 +1017,253 @@
       (obs.length ? '<p class="muted small">' + [areas ? plural(areas, 'area') : '', dots ? plural(dots, 'dot') : ''].filter(Boolean).join(' and ') +
         ' marked in red' + (lost > 0 ? ': ' + plural(lost, 'panel') + ' fewer because of them' : ': no panels lost') +
         '. Tap one on the map to remove it. <span class="a" id="obsClear">Remove all</span></p>' : '');
+  }
+
+  /* ------------------------------------------------------------------ adjusting a zone */
+
+  var adjust = null;   // { f, sel, start: {points, obstacles}, undo: [snapshots], timer }
+  function copyLL(p) { return { lat: p.lat, lng: p.lng }; }
+  function snapshot(f) {
+    return {
+      points: f.points.map(copyLL),
+      obstacles: JSON.parse(JSON.stringify(f.obstacles || [])),
+      photoCorners: f.photo ? JSON.parse(JSON.stringify(f.photo.corners)) : null,
+      regions: f.regions || null
+    };
+  }
+  function restore(f, snap) {
+    f.points = snap.points.map(copyLL);
+    f.obstacles = JSON.parse(JSON.stringify(snap.obstacles));
+    if (f.photo && snap.photoCorners) f.photo.corners = JSON.parse(JSON.stringify(snap.photoCorners));
+    f.regions = snap.regions;
+  }
+
+  function startAdjust() {
+    var f = state.faces[state.editing];
+    if (!f) return;
+    adjust = { f: f, sel: -1, start: snapshot(f), undo: [], timer: null, changed: false };
+    state.mode = 'drawing';
+    state.drawTarget = 'adjust';
+    state.drawPts = [];
+    if (map.getZoom() < 20) map.setZoom(Math.max(20, Math.min(maxImageryZoom, 21)));
+    drawAdjust();
+    renderAdjustSheet();
+    setTimeout(function () { fitRoof(f); }, 280);
+  }
+
+  function changing() {
+    var f = adjust.f;
+    adjust.undo.push(snapshot(f));
+    if (adjust.undo.length > 40) adjust.undo.shift();
+    adjust.changed = true;
+    // the user's corners now set this zone; Google's measured panel spots no longer limit it
+    if (f.regions) f.regions = null;
+  }
+
+  /* Corners of other zones, the my-house outline and this zone's other corners, to snap to. */
+  function adjustSnap(p) {
+    var pr = S.projection(p.lat, p.lng), best = null, bestD = SNAP_M, f = adjust.f;
+    function check(q) {
+      var d = pr.toXY(q), dist = Math.sqrt(d.x * d.x + d.y * d.y);
+      if (dist < bestD) { bestD = dist; best = copyLL(q); }
+    }
+    state.faces.forEach(function (g) { if (g !== f) g.points.forEach(check); });
+    (state.clip || []).forEach(check);
+    f.points.forEach(function (q, i) { if (i !== adjust.sel) check(q); });
+    return best ? { p: best, snap: true } : { p: p, snap: false };
+  }
+
+  function selectCorner(i) {
+    if (!adjust) return;
+    relayoutAdjust(true);
+    adjust.sel = i;
+    if (i >= 0) {
+      changing();
+      map.setCenter(ll(adjust.f.points[i]));
+    }
+    var c = $('cross');
+    if (c) c.classList.remove('snap');
+    drawAdjust();
+    renderAdjustSheet();
+  }
+
+  /* While a corner is picked it follows the crosshair. */
+  function updateAdjust() {
+    if (!adjust || adjust.sel < 0) return;
+    var s = adjustSnap(crossPoint());
+    adjust.f.points[adjust.sel] = s.p;
+    var c = $('cross');
+    if (c) c.classList.toggle('snap', s.snap);
+    drawAdjust();
+    clearTimeout(adjust.timer);
+    adjust.timer = setTimeout(function () { relayoutAdjust(false); }, 350);
+  }
+
+  function relayoutAdjust(now) {
+    if (!adjust) return;
+    clearTimeout(adjust.timer);
+    if (adjust.f.photo && window.RoofPhoto) window.RoofPhoto.refitFace(adjust.f);
+    relayoutAll();
+    drawAdjust();
+    if (!now) { var st = $('adjCount'); if (st) st.textContent = plural(adjust.f.layout ? adjust.f.layout.count : 0, 'panel'); }
+  }
+
+  function drawAdjust() {
+    clearLayer('draw');
+    if (!adjust) return;
+    var f = adjust.f, pts = f.points;
+    layers.draw.push(new gm.Polyline({
+      map: map, path: pts.concat([pts[0]]), clickable: false, strokeColor: '#FFFFFF', strokeWeight: 2.5, strokeOpacity: 0.95, zIndex: 7
+    }));
+    pts.forEach(function (p, i) {
+      var on = i === adjust.sel;
+      var mark = new gm.Polygon({
+        map: map, paths: ringAround(p, on ? 0.5 : 0.35), clickable: true, zIndex: 8,
+        strokeColor: '#FFFFFF', strokeWeight: 2, fillColor: on ? '#FFB020' : '#1A2233', fillOpacity: 1
+      });
+      mark.addListener('click', function () { selectCorner(i); });
+      layers.draw.push(mark);
+    });
+  }
+
+  function ringAround(p, r) {
+    var pr = S.projection(p.lat, p.lng), out = [];
+    for (var k = 0; k < 14; k++) {
+      var t = k / 14 * 2 * Math.PI;
+      out.push(pr.toLL({ x: r * Math.cos(t), y: r * Math.sin(t) }));
+    }
+    return out;
+  }
+
+  /* A tap on the map picks the nearest corner within 2 m. */
+  function adjustTap(p) {
+    var pr = S.projection(p.lat, p.lng), best = -1, bestD = 2;
+    adjust.f.points.forEach(function (q, i) {
+      var d = pr.toXY(q), dist = Math.sqrt(d.x * d.x + d.y * d.y);
+      if (dist < bestD) { bestD = dist; best = i; }
+    });
+    if (best >= 0) selectCorner(best);
+    else toast('Pick a corner with the numbers below, or tap right next to it');
+  }
+
+  function insertCorner() {
+    var f = adjust.f, i = adjust.sel, n = f.points.length;
+    if (i < 0) return;
+    changing();
+    var a = f.points[i], b = f.points[(i + 1) % n];
+    f.points.splice(i + 1, 0, { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 });
+    if (f.photo) f.photo.corners.forEach(function (c) { if (c.i > i) c.i++; });
+    adjust.sel = i + 1;
+    map.setCenter(ll(f.points[i + 1]));
+    relayoutAdjust(true);
+    renderAdjustSheet();
+    toast('Corner added between ' + (i + 1) + ' and ' + ((i + 1) % n + 1) + ': move it into place');
+  }
+
+  function deleteCorner() {
+    var f = adjust.f, i = adjust.sel;
+    if (i < 0 || f.points.length <= 3) return;
+    changing();
+    f.points.splice(i, 1);
+    if (f.photo) {
+      f.photo.corners = f.photo.corners.filter(function (c) { return c.i !== i; });
+      f.photo.corners.forEach(function (c) { if (c.i > i) c.i--; });
+    }
+    adjust.sel = -1;
+    relayoutAdjust(true);
+    renderAdjustSheet();
+    toast('Corner ' + (i + 1) + ' removed');
+  }
+
+  /* Move the whole zone (and the obstacles marked on the map with it). */
+  function nudgeZone(dE, dN) {
+    var f = adjust.f;
+    changing();
+    f.points = f.points.map(function (p) { return S.shiftLL(p, dE, dN); });
+    (f.obstacles || []).forEach(function (o) {
+      if (o.img) return;   // marked on the photo: placed again from the photo
+      if (o.type === 'dot') o.point = S.shiftLL(o.point, dE, dN);
+      else o.points = o.points.map(function (p) { return S.shiftLL(p, dE, dN); });
+    });
+    relayoutAdjust(false);
+  }
+
+  function undoAdjust() {
+    if (!adjust || !adjust.undo.length) return;
+    restore(adjust.f, adjust.undo.pop());
+    adjust.sel = -1;
+    relayoutAdjust(true);
+    renderAdjustSheet();
+  }
+
+  function finishAdjust() {
+    if (!adjust) return;
+    var f = adjust.f, changed = adjust.changed;
+    relayoutAdjust(true);
+    if (changed) f.unsquared = null;
+    adjust = null;
+    clearLayer('draw');
+    state.drawTarget = 'face';
+    var c = $('cross');
+    if (c) c.classList.remove('snap');
+    showFaceEditor();
+    if (changed) toast('Zone adjusted');
+  }
+
+  function cancelAdjust() {
+    if (!adjust) return;
+    var f = adjust.f;
+    restore(f, adjust.start);
+    adjust.sel = -1;
+    relayoutAdjust(true);
+    adjust = null;
+    clearLayer('draw');
+    state.drawTarget = 'face';
+    showFaceEditor();
+  }
+
+  function renderAdjustSheet() {
+    var f = adjust.f, n = f.points.length, sel = adjust.sel;
+    var b = function (id, label) { return '<button class="btn" id="' + id + '" style="width:48px;height:42px;padding:0;font-size:19px">' + label + '</button>'; };
+    sheet(
+      '<div class="row"><h2 class="grow" style="margin:0">Adjust zone ' + (state.editing + 1) + '</h2><span class="muted small" id="adjCount">' + plural(f.layout ? f.layout.count : 0, 'panel') + '</span></div>' +
+      '<p class="small" style="margin:6px 0 8px">' + (sel >= 0
+        ? '<b>Corner ' + (sel + 1) + '</b> follows the crosshair: move the map to put it in place. The crosshair turns green when it will snap to another corner.'
+        : 'Pick a corner to move it, or move the whole zone with the arrows.') + '</p>' +
+      '<div class="chips">' + f.points.map(function (q, i) {
+        return '<button class="chip' + (i === sel ? ' on' : '') + '" data-corner="' + i + '" style="min-width:40px">' + (i + 1) + '</button>';
+      }).join('') + '</div>' +
+      (sel >= 0
+        ? '<div class="row" style="margin-top:8px"><button class="btn grow" id="adjIns">＋ Corner after ' + (sel + 1) + '</button>' +
+          '<button class="btn grow danger" id="adjDel"' + (n > 3 ? '' : ' disabled') + '>Delete corner ' + (sel + 1) + '</button></div>' +
+          '<button class="btn block ghost" id="adjKeep" style="margin-top:8px">Keep corner ' + (sel + 1) + ' here</button>'
+        : '<div class="row" style="align-items:center;gap:14px;margin-top:8px">' +
+          '<div style="display:grid;grid-template-columns:repeat(3,48px);gap:6px">' +
+          '<span></span>' + b('adN', '↑') + '<span></span>' +
+          b('adW', '←') + '<button class="btn" id="adStep" style="width:48px;height:42px;padding:0;font-size:12px">' + (alignStep * 100) + ' cm</button>' + b('adE', '→') +
+          '<span></span>' + b('adS', '↓') + '<span></span></div>' +
+          '<p class="muted small grow" style="margin:0">Moves the whole zone, for example when the satellite picture is offset. Tap the middle to change the step.</p></div>') +
+      '<div class="row" style="margin-top:10px">' +
+      '<button class="btn" id="adjUndo"' + (adjust.undo.length ? '' : ' disabled') + '>Undo</button>' +
+      '<button class="btn ghost grow" id="adjCancel">Cancel</button>' +
+      '<button class="btn primary grow" id="adjDone">Done</button></div>');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-corner]'), function (el) {
+      el.addEventListener('click', function () {
+        var i = +el.getAttribute('data-corner');
+        selectCorner(i === adjust.sel ? -1 : i);
+      });
+    });
+    on('adjIns', 'click', insertCorner);
+    on('adjDel', 'click', deleteCorner);
+    on('adjKeep', 'click', function () { selectCorner(-1); });
+    on('adN', 'click', function () { nudgeZone(0, alignStep); });
+    on('adS', 'click', function () { nudgeZone(0, -alignStep); });
+    on('adE', 'click', function () { nudgeZone(alignStep, 0); });
+    on('adW', 'click', function () { nudgeZone(-alignStep, 0); });
+    on('adStep', 'click', function () { alignStep = alignStep === 0.25 ? 0.1 : alignStep === 0.1 ? 0.5 : 0.25; renderAdjustSheet(); });
+    on('adjUndo', 'click', undoAdjust);
+    on('adjCancel', 'click', cancelAdjust);
+    on('adjDone', 'click', finishAdjust);
   }
 
   /* ------------------------------------------------------------------ starting a zone on a photo */
@@ -1174,6 +1426,7 @@
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
+      '<button class="btn block" id="adjust" style="margin-top:10px">Adjust the zone: move, add or delete corners</button>' +
       layoutChoice(f) +
       shapeSection(f) +
       obstacleSection(f) +
@@ -1225,6 +1478,7 @@
     on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
     on('another', 'click', chooseAnother);
+    on('adjust', 'click', startAdjust);
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
     on('square', 'click', function () { if (straightenZone(f)) { showFaceEditor(); toast('Zone straightened'); } });
@@ -1975,6 +2229,10 @@
 
   window.onBack = function () {
     if (window.RoofPhoto && window.RoofPhoto.isOpen()) return window.RoofPhoto.back();
+    if (state.mode === 'drawing' && state.drawTarget === 'adjust') {
+      if (adjust && adjust.sel >= 0) { selectCorner(-1); } else cancelAdjust();
+      return true;
+    }
     if (!$('overlay').hidden && mapsReady) { $('overlay').hidden = true; return true; }
     if (state.mode === 'drawing') {
       if (state.drawPts.length) { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); }

@@ -780,9 +780,30 @@
     return !!ph.fit;
   }
 
+  /* After a zone's corners change on the map: fit the photo again and put photo-marked obstacles back on their photo spots. */
+  function refitFace(face) {
+    var p = face.photo;
+    if (!p || !p.canvas) return false;
+    var pr = S.projection(p.ref.lat, p.ref.lng);
+    p.fit = null; p.inv = null;
+    var need = face.points.length === 3 ? 3 : 4;
+    var cs = p.corners.filter(function (c) { return c.i < face.points.length; });
+    if (cs.length >= need) {
+      var fit = S.homography(cs.map(function (c) { return pr.toXY(face.points[c.i]); }), cs.map(function (c) { return { x: c.x, y: c.y }; }));
+      if (fit) { p.fit = fit; p.inv = S.invertH(fit.H); }
+    }
+    if (p.inv) (face.obstacles || []).forEach(function (o) {
+      if (!o.img) return;
+      if (o.type === 'dot') o.point = pr.toLL(S.applyH(p.inv, o.img));
+      else o.points = o.img.map(function (q) { return pr.toLL(S.applyH(p.inv, q)); });
+    });
+    return !!p.fit;
+  }
+
   window.RoofPhoto = {
     open: open,
     attach: attach,
+    refitFace: refitFace,
     close: close,
     back: back,
     isOpen: function () { return !!ctx; },
