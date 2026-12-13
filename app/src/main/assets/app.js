@@ -443,7 +443,7 @@
 
   /* ------------------------------------------------------------------ map taps */
 
-  var CROSS_TIP = 'Tap the corner on the map (press and hold for a magnifier), or put the crosshair on it and tap Add corner';
+  var CROSS_TIP = 'Tap the corner on the map, or press and hold for a magnifier';
   function onMapTap(p) {
     if (state.mode === 'drawing') { placeAt(p, false); return; }
     if (state.mode === 'loading') return;
@@ -569,7 +569,7 @@
       var editing = state.mode === 'face' && state.editing === idx;
       var tap = function (e) { onFaceTap(f, e); };
       f.overlay = new gm.Polygon({
-        map: map, paths: f.points, clickable: true,
+        map: map, paths: f.points, clickable: !drawingTaps,
         strokeColor: editing ? '#FFFFFF' : f.colour, strokeWeight: editing ? 3 : 1.5, strokeOpacity: 0.9,
         fillColor: f.colour, fillOpacity: editing ? 0.2 : 0.06
       });
@@ -590,7 +590,7 @@
       }
       (f.layout ? f.layout.panels : []).forEach(function (p) {
         var poly = new gm.Polygon({
-          map: map, paths: p.corners, clickable: true, zIndex: 2,
+          map: map, paths: p.corners, clickable: !drawingTaps, zIndex: 2,
           strokeColor: '#0B0F1A', strokeWeight: 0.8, fillColor: f.colour, fillOpacity: 0.9
         });
         poly.addListener('click', tap);
@@ -599,7 +599,7 @@
       });
       (f.obstacles || []).forEach(function (o, oi) {
         var shape = new gm.Polygon({
-          map: map, paths: o.type === 'dot' ? dotRing(f, o) : o.points, clickable: true, zIndex: 4,
+          map: map, paths: o.type === 'dot' ? dotRing(f, o) : o.points, clickable: !drawingTaps, zIndex: 4,
           strokeColor: '#FF5C6C', strokeWeight: 2, fillColor: '#FF5C6C', fillOpacity: 0.45
         });
         shape.addListener('click', function () { onObstacleTap(f, oi); });
@@ -733,7 +733,6 @@
   }
 
   function onFaceTap(f, e) {
-    if (state.mode === 'drawing' && state.drawTarget === 'adjust') { toast('Pick a corner with the numbers below, or tap right next to it'); return; }
     if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
     var i = state.faces.indexOf(f);
     if (i >= 0) { state.editing = i; showFaceEditor(); setTimeout(function () { fitRoof(f); }, 280); }
@@ -753,14 +752,18 @@
   }
   function startTraceAnother() { chooseAnother(); }
 
+  /* Corners are placed by finger (no crosshair). While drawing, the zones on the map stop catching taps,
+     so a corner can be placed on top of them. */
+  var drawingTaps = false;
   function showCross(on) {
     var c = $('cross');
-    if (c) c.hidden = !on;
+    if (c) c.hidden = true;
     setHoldMode(on);
+    if (on !== drawingTaps) { drawingTaps = on; if (state.faces.length) drawFaces(); }
     if (!on) { hideLoupe(); updateRubber(); }
   }
 
-  /* ---- Placing with a finger, as well as with the crosshair: tap the map to place a corner there;
+  /* ---- Placing with a finger: tap the map to place a corner there;
      press and hold for a magnifier that follows the finger, and the corner goes where it is lifted. ---- */
   var holdPt = null, loupeSnap = null, loupeAt = null;
   var LOUPE = 140, LOUPE_ZOOM = 2.5;
@@ -835,7 +838,7 @@
         });
         if (near >= 0 && near !== adjust.sel) { selectCorner(near); return; }
       }
-      if (adjust.sel >= 0) { map.setCenter(p); updateAdjust(); return; }   // the picked corner follows the crosshair
+      if (adjust.sel >= 0) { moveAdjustCorner(p); return; }
       adjustTap(p);
       return;
     }
@@ -848,7 +851,7 @@
     return { lat: c.lat(), lng: c.lng() };
   }
 
-  /* Corners already drawn (other zones, my-house outline, this zone) that the crosshair can snap to. */
+  /* Corners already drawn (other zones, my-house outline, this zone) that a new corner snaps to. */
   var SNAP_M = 0.4;
   function snapped(p) {
     var pr = S.projection(p.lat, p.lng), best = null, bestD = SNAP_M;
@@ -874,9 +877,8 @@
     }
     var pts = state.drawPts;
     if (!drawing || !pts.length) { rubber.setMap(null); rubberClose.setMap(null); if (!drawing) return; }
-    var s = snapped(holdPt || crossPoint());
-    var c = $('cross');
-    if (c) c.classList.toggle('snap', s.snap && !holdPt);
+    if (!holdPt) { rubber.setMap(null); rubberClose.setMap(null); return; }   // shown while a finger is held
+    var s = snapped(holdPt);
     if (!pts.length) return;
     rubber.setPath([pts[pts.length - 1], s.p]);
     rubber.setMap(map);
@@ -911,26 +913,22 @@
     if (state.drawTarget === 'adjust') { renderAdjustSheet(); return; }
     var n = state.drawPts.length, clip = state.drawTarget === 'clip', obs = state.drawTarget === 'obstacle';
     var tip = obs
-      ? 'Put the crosshair on each corner of the <span class="hl">roof window, chimney or dormer</span> and tap Add corner. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.'
+      ? 'Tap each corner of the <span class="hl">roof window, chimney or dormer</span> on the map. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.'
       : clip
-      ? 'Put the crosshair on each corner of <span class="hl">your own roof</span> and tap Add corner. For a semi or terrace, follow the party wall.'
-      : n === 0 ? 'Start at one end of the <span class="hl">gutter</span> (the lowest edge of this slope). Move the map so the crosshair is on that corner, then tap Add corner.'
-      : n === 1 ? 'Now the other end of the <span class="hl">gutter</span>. These two corners set which way the zone faces.'
-      : 'Carry on round the zone.' + (n >= 3 ? ' Tap Finish zone, or add the first corner again to close it.' : '');
+      ? 'Tap each corner of <span class="hl">your own roof</span> on the map. For a semi or terrace, follow the party wall.'
+      : n === 0 ? 'Tap one end of the <span class="hl">ridge</span> (the top edge of this slope).'
+      : n === 1 ? 'Now the other end of the <span class="hl">ridge</span>. The slope faces away from it, down to the gutter.'
+      : 'Carry on round the slope, down to the gutter.' + (n >= 3 ? ' Tap Finish zone, or tap the first corner again to close it.' : '');
     sheet(
       '<div class="row"><h2 class="grow" style="margin:0">' + (obs ? 'Obstacle in zone ' + (state.editing + 1) : clip ? 'Only my house' : 'Draw zone ' + (state.faces.length + 1)) + '</h2>' +
       '<span class="muted small">' + plural(n, 'corner') + '</span></div>' +
       '<p class="small" style="margin:6px 0 10px">' + tip + '</p>' +
       '<div class="row">' +
       '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
-      '<button class="btn primary grow" id="addCorner">＋ Add corner</button>' +
-      '</div>' +
-      '<div class="row" style="margin-top:8px">' +
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
-      '<button class="btn grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
+      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
       '</div>' +
-      '<p class="muted small" style="margin-top:8px"><b>Tap a corner on the map</b> to place it, or <b>press and hold</b> for a magnifier and lift your finger on the exact spot. Or use the crosshair and Add corner. Pinch to zoom in close; green means it will snap to a corner you already drew.</p>');
-    on('addCorner', 'click', function () { addCorner(); });
+      '<p class="muted small" style="margin-top:8px"><b>Tap</b> a corner on the map to place it, or <b>press and hold</b> for a magnifier, slide to the exact spot and lift your finger. Pinch to zoom in close. A green magnifier means it will snap to a corner you already drew.</p>');
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
     on('done', 'click', finishDrawing);
     on('cancel', 'click', cancelDraw);
@@ -1016,18 +1014,16 @@
     var dots = (f.obstacles || []).filter(function (o) { return o.type === 'dot'; }).length;
     sheet(
       '<div class="row"><h2 class="grow" style="margin:0">Mark a dot</h2><span class="muted small">zone ' + (state.editing + 1) + (dots ? ' · ' + plural(dots, 'dot') : '') + '</span></div>' +
-      '<p class="small" style="margin:6px 0 10px">Choose how much room the <span class="hl">vent pipe, flue or aerial</span> needs, then tap it on the map (press and hold for a magnifier), or put the crosshair on it and tap Place dot. Panels stay outside the circle.</p>' +
+      '<p class="small" style="margin:6px 0 10px">Choose how much room the <span class="hl">vent pipe, flue or aerial</span> needs, then tap it on the map (press and hold for a magnifier). Panels stay outside the circle.</p>' +
       '<div class="chips">' + DOT_SIZES.map(function (d) {
         return '<button class="chip' + (Math.abs(state.dotRadius - d[0]) < 0.001 ? ' on' : '') + '" data-dot="' + d[0] + '">' + d[1] + '</button>';
       }).join('') + '</div>' +
       '<p class="muted small">Clear radius: small for a ' + DOT_SIZES[0][2] + ', medium for a ' + DOT_SIZES[1][2] + ', large for a ' + DOT_SIZES[2][2] + '.</p>' +
       '<div class="row" style="margin-top:8px">' +
-      '<button class="btn ghost grow" id="dotDone">Done</button>' +
-      '<button class="btn primary grow" id="placeDot">＋ Place dot</button></div>');
+      '<button class="btn primary grow" id="dotDone">Done</button></div>');
     Array.prototype.forEach.call(document.querySelectorAll('[data-dot]'), function (b) {
       b.addEventListener('click', function () { state.dotRadius = +b.getAttribute('data-dot'); renderDotSheet(); });
     });
-    on('placeDot', 'click', function () { placeDotAt(crossPoint()); });
     on('dotDone', 'click', function () { state.drawTarget = 'face'; showFaceEditor(); });
   }
 
@@ -1164,13 +1160,14 @@
     renderAdjustSheet();
   }
 
-  /* While a corner is picked it follows the crosshair. */
+  /* While a finger is held, the picked corner follows it. */
   function updateAdjust() {
-    if (!adjust || adjust.sel < 0) return;
-    var s = adjustSnap(holdPt || crossPoint());
+    if (!adjust || adjust.sel < 0 || !holdPt) return;
+    moveAdjustCorner(holdPt);
+  }
+  function moveAdjustCorner(p) {
+    var s = adjustSnap(p);
     adjust.f.points[adjust.sel] = s.p;
-    var c = $('cross');
-    if (c) c.classList.toggle('snap', s.snap);
     drawAdjust();
     clearTimeout(adjust.timer);
     adjust.timer = setTimeout(function () { relayoutAdjust(false); }, 350);
@@ -1305,8 +1302,8 @@
     sheet(
       '<div class="row"><h2 class="grow" style="margin:0">Adjust zone ' + (state.editing + 1) + '</h2><span class="muted small" id="adjCount">' + plural(f.layout ? f.layout.count : 0, 'panel') + '</span></div>' +
       '<p class="small" style="margin:6px 0 8px">' + (sel >= 0
-        ? '<b>Corner ' + (sel + 1) + '</b> follows the crosshair: move the map to put it in place. The crosshair turns green when it will snap to another corner.'
-        : 'Pick a corner to move it, or move the whole zone with the arrows.') + '</p>' +
+        ? '<b>Corner ' + (sel + 1) + '</b>: tap where it should go, or press and hold and slide it into place (green: it will snap to another corner).'
+        : 'Tap a corner on the map (or its number) to move it, or move the whole zone with the arrows.') + '</p>' +
       '<div class="chips">' + f.points.map(function (q, i) {
         return '<button class="chip' + (i === sel ? ' on' : '') + '" data-corner="' + i + '" style="min-width:40px">' + (i + 1) + '</button>';
       }).join('') + '</div>' +
@@ -1637,17 +1634,14 @@
       '<div class="row"><h2 class="grow" style="margin:0">Find it on the map</h2><span class="muted small">' + Math.min(n + 1, total) + ' of ' + total + '</span></div>' +
       '<div class="row" style="gap:12px;align-items:center;margin:8px 0">' +
       '<canvas id="matchThumb" style="width:132px;height:96px;border-radius:10px;flex:none;background:#000"></canvas>' +
-      '<p class="small grow" style="margin:0">Put the crosshair on <b>corner ' + (n + 1) + '</b>, ' + what + ', shown on your photo, and tap Add corner.</p></div>' +
+      '<p class="small grow" style="margin:0">Tap <b>corner ' + (n + 1) + '</b>, ' + what + ', shown on your photo, on the map. Press and hold for a magnifier.</p></div>' +
       '<div class="row">' +
       '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
-      '<button class="btn primary grow" id="addCorner">＋ Add corner</button>' +
-      '</div>' +
-      '<div class="row" style="margin-top:8px">' +
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
       (n >= 4 && n < total ? '<button class="btn grow" id="fillRest">Place the rest from the photo</button>' : '') +
       '</div>' +
       '<p class="muted small" style="margin-top:8px">Pinch to zoom in close. Once 4 corners are on the map, the app can place any others from the photo.</p>');
-    on('addCorner', 'click', function () { addCorner(); });
+
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
     on('cancel', 'click', cancelDraw);
     on('fillRest', 'click', fillRestFromPhoto);
@@ -1697,7 +1691,8 @@
     state.drawPts = [];
     state.drawTarget = 'face';
     state.photoDraft = null;
-    var f = prepFace({ points: pts, pitch: 35, azimuth: Math.round(S.azimuthFromGutter(pts)), auto: false });
+    var others = state.faces.filter(function (g) { return !g.auto; }).map(function (g) { return g.points; });
+    var f = prepFace({ points: pts, pitch: 35, azimuth: Math.round(S.facingFromDrawing(pts, others, 'gutter')), auto: false });
     state.faces.push(f);
     state.editing = state.faces.length - 1;
     state.mode = 'face';
@@ -1721,13 +1716,22 @@
     var pts = state.drawPts.slice();
     clearLayer('draw');
     state.drawPts = [];
-    var f = prepFace({ points: pts, pitch: 35, azimuth: Math.round(S.azimuthFromGutter(pts)), auto: false });
+    var others = state.faces.filter(function (g) { return !g.auto; }).map(function (g) { return g.points; });
+    var f = prepFace({ points: pts, pitch: 35, azimuth: Math.round(S.facingFromDrawing(pts, others, 'ridge')), auto: false });
     state.faces.push(f);
     state.editing = state.faces.length - 1;
     state.mode = 'face';
     relayoutAll();
     showFaceEditor();
     setTimeout(fitRoof, 280);
+    // A zone sharing a ridge or hip with this one now knows which way it faces too (unless set by hand).
+    state.faces.forEach(function (g) {
+      if (g === f || g.auto || g.dirSet) return;
+      var oth = state.faces.filter(function (h) { return h !== g && !h.auto; }).map(function (h) { return h.points; });
+      var az = Math.round(S.facingFromDrawing(g.points, oth, g.photo ? 'gutter' : 'ridge'));
+      if (Math.abs(((az - g.azimuth + 540) % 360) - 180) > 1) { g.azimuth = az; relayoutAll(); }
+    });
+    toast('Slopes down to the ' + S.compassName(f.azimuth).toLowerCase() + '. Wrong way? Tap Flip.', 4500);
   }
 
   function showFaceEditor() {
@@ -1753,7 +1757,8 @@
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
-      '<button class="btn block" id="adjust" style="margin-top:10px">Adjust the zone: move, add or delete corners</button>' +
+      '<button class="btn block" id="flipDir" style="margin-top:10px">⇅ Wrong way? Flip: it slopes down to the ' + S.compassName((f.azimuth + 180) % 360).toLowerCase() + '</button>' +
+      '<button class="btn block" id="adjust" style="margin-top:8px">Adjust the zone: move, add or delete corners</button>' +
       (advancedLevel() ? orientChoice(f) + layoutChoice(f) : '') +
       shapeSection(f) +
       obstacleSection(f) +
@@ -1788,6 +1793,7 @@
         var chosen = +b.getAttribute('data-az');
         // Drawn zones: use the roof's real bearing, square to the ridge/gutter edge nearest this direction.
         f.azimuth = Math.round(f.auto ? chosen : S.edgeAlignedAzimuth(f.points, chosen, 30));
+        f.dirSet = true;
         refreshFace();
       });
     });
@@ -1803,12 +1809,18 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-gap]'), function (b) {
       b.addEventListener('click', function () { f.setback = +b.getAttribute('data-gap'); refreshFace(); });
     });
-    on('az', 'change', function () { f.azimuth = +$('az').value; refreshFace(); });
+    on('az', 'change', function () { f.azimuth = +$('az').value; f.dirSet = true; refreshFace(); });
     on('az', 'input', function () { $('azVal').textContent = $('az').value + '° ' + S.compassName(+$('az').value); });
     on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
     on('another', 'click', chooseAnother);
     on('adjust', 'click', startAdjust);
+    on('flipDir', 'click', function () {
+      f.azimuth = (Math.round(f.azimuth) + 180) % 360;
+      f.dirSet = true;
+      refreshFace();
+      toast('Now slopes down to the ' + S.compassName(f.azimuth).toLowerCase());
+    });
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
     on('square', 'click', function () { if (straightenZone(f)) { showFaceEditor(); toast('Zone straightened'); } });

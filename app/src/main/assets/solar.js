@@ -197,6 +197,46 @@
   }
 
   /*
+   * Which way a slope drawn by the user faces (the bearing it slopes down to).
+   *  1. If it shares an edge with another zone (a ridge or a hip between two slopes), it slopes away
+   *     from that shared edge, whatever order the corners were drawn in.
+   *  2. Otherwise from the first two corners: on the map these are the ridge (the top edge, the one
+   *     people tap first), so the slope faces away from them; on a photo they are the gutter.
+   * others: corner lists of the other zones. firstEdge: 'ridge' (default) or 'gutter'.
+   */
+  function facingFromDrawing(points, others, firstEdge) {
+    if (!points || points.length < 3) return 180;
+    var c = centroidLL(points), pr = projection(c.lat, c.lng), xy = points.map(pr.toXY);
+    var zones = (others || []).map(function (o) { return (o || []).map(pr.toXY); });
+    var near = function (p, list) {
+      for (var k = 0; k < list.length; k++) {
+        var dx = p.x - list[k].x, dy = p.y - list[k].y;
+        if (dx * dx + dy * dy < 0.6 * 0.6) return true;
+      }
+      return false;
+    };
+    // an edge is shared when both its ends are corners of the same other zone
+    var shared = function (a, b) {
+      for (var z = 0; z < zones.length; z++) if (near(a, zones[z]) && near(b, zones[z])) return true;
+      return false;
+    };
+    var sx = 0, sy = 0, sw = 0;
+    for (var i = 0; i < xy.length; i++) {
+      var a = xy[i], b = xy[(i + 1) % xy.length];
+      if (!shared(a, b)) continue;
+      var len = Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+      sx += (a.x + b.x) / 2 * len; sy += (a.y + b.y) / 2 * len; sw += len;
+    }
+    if (sw > 0) {
+      // from the shared edges towards the middle of the zone (the projection is centred on it)
+      var dx = -sx / sw, dy = -sy / sw;
+      if (dx * dx + dy * dy > 0.04) return edgeAlignedAzimuth(points, normAz(Math.atan2(dx, dy) / D2R), 60);
+    }
+    var gutterFirst = azimuthFromGutter(points);
+    return firstEdge === 'gutter' ? gutterFirst : normAz(gutterFirst + 180);
+  }
+
+  /*
    * The bearing square to the zone edge that best matches a chosen direction: in practice the
    * ridge or gutter line. Panel rows follow this so they run parallel to the ridge even when
    * the direction was rounded (a "W" button gives 270 degrees on a roof that faces 264).
@@ -1479,6 +1519,7 @@
     pointInPoly: pointInPoly,
     rectInPoly: rectInPoly,
     azimuthFromGutter: azimuthFromGutter,
+    facingFromDrawing: facingFromDrawing,
     edgeAlignedAzimuth: edgeAlignedAzimuth,
     squareZone: squareZone,
     zoneSkew: zoneSkew,

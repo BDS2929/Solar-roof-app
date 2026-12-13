@@ -630,3 +630,38 @@ test('panel orientation "mix" combines rows on a drawn zone when that fits more'
   const tidyMix = S.layoutFace(zone, Object.assign({}, base, { tidy: 1, orient: 0 }));
   assert.notStrictEqual(tidyMix.orientation, 'mixed');
 });
+
+/* Points in metres (x east, y north) round the Kidlington test spot, as lat/lng. */
+function xyPts(list) {
+  const pr = S.projection(LAT, LNG);
+  return list.map(([x, y]) => pr.toLL({ x, y }));
+}
+const angleDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+
+test('a slope drawn on the map faces away from the first edge (the ridge)', () => {
+  for (const az of [180, 90, 225, 0]) {
+    const g = face(az, 10, 5);               // gutter first
+    const ridgeFirst = [g[3], g[2], g[1], g[0]];
+    assert.ok(angleDiff(S.facingFromDrawing(ridgeFirst, []), az) < 1, `ridge first, ${az}`);
+    // a photo outline starts at the gutter
+    assert.ok(angleDiff(S.facingFromDrawing(g, [], 'gutter'), az) < 1, `photo, gutter first, ${az}`);
+  }
+});
+
+test('a slope sharing a ridge with another zone faces away from it, whatever order it was drawn in', () => {
+  const south = xyPts([[0, 0], [10, 0], [10, 4], [0, 4]]);       // gutter first
+  const north = xyPts([[0, 8], [10, 8], [10, 4], [0, 4]]);       // gutter first too
+  assert.ok(angleDiff(S.facingFromDrawing(north, [south]), 0) < 1, 'north slope');
+  assert.ok(angleDiff(S.facingFromDrawing(south, [north]), 180) < 1, 'south slope');
+  const southRidgeFirst = xyPts([[10, 4], [0, 4], [0, 0], [10, 0]]);
+  assert.ok(angleDiff(S.facingFromDrawing(southRidgeFirst, [north]), 180) < 1, 'south slope, ridge first');
+});
+
+test('a hip end faces away from its two hips, not along the gutter', () => {
+  const south = xyPts([[0, 0], [10, 0], [7, 4], [3, 4]]);
+  const north = xyPts([[10, 8], [0, 8], [3, 4], [7, 4]]);
+  const east = xyPts([[7, 4], [10, 0], [10, 8]]);
+  assert.ok(angleDiff(S.facingFromDrawing(east, [south, north]), 90) < 1, String(S.facingFromDrawing(east, [south, north])));
+  const west = xyPts([[0, 8], [0, 0], [3, 4]]);
+  assert.ok(angleDiff(S.facingFromDrawing(west, [south, north]), 270) < 1);
+});
