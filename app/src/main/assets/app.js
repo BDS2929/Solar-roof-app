@@ -67,7 +67,8 @@
      panel), only the design and the battery choice are the user's. Advanced: the user's own figures
      (energy use, car, heat pump, tariff, costs, panels), kept separately so switching back and forth loses nothing. */
   var level = getPref('level') || (getPref('settings') ? 'advanced' : 'standard');
-  var STANDARD_KEEP = ['batteryKwh'];
+  // Standard keeps the battery and the electric car (its charger and battery size); everything else is typical UK figures.
+  var STANDARD_KEEP = ['batteryKwh', 'car', 'carKwh', 'carCharges', 'carSolar', 'carBatteryCap'];
   function standardSettings() {
     var s = Object.assign({}, S.DEFAULTS), saved = {};
     try { saved = JSON.parse(getPref('settingsStd') || '{}') || {}; } catch (e) { saved = {}; }
@@ -1602,7 +1603,7 @@
         (o.car ? ', ' + fmt(o.car.kwh, 1) + ' kWh with the car (' + money(o.car.cost) + ')' : '') +
         (o.max ? ', and at most ' + fmt(o.max.kwh, 1) + ' kWh, the most the panels can fill on a sunny day' : '') + '.' : '');
     }
-    var usage = [['Figures', advancedLevel() ? 'Advanced: your own energy use, tariff and costs' : 'Standard: a typical UK home and typical prices']];
+    var usage = [['Figures', advancedLevel() ? 'Advanced: your own energy use, tariff and costs' : 'Standard: a typical UK home and typical prices' + (s.car ? ', with your electric car' : '')]];
     usage.push(['Home', fmt(fin.houseUse) + ' kWh a year']);
     usage.push(['Car charging', s.car ? fmt(fin.carUse) + ' kWh a year · ' + fmt(s.carKwh, 1) + ' kWh x ' + s.carCharges + ' a week, ' + hhmm(s.carStart) + ' to ' + hhmm(s.carEnd) + (s.carSolar ? ', follows spare solar' : '') : 'none']);
     if (fin.car) usage.push(['Car charging comes from', fmt(fin.car.solar / fin.car.total * 100) + '% solar, ' + fmt(fin.car.battery / fin.car.total * 100) + '% battery, ' + fmt((fin.car.gridDay + fin.car.gridNight) / fin.car.total * 100) + '% grid']);
@@ -2179,7 +2180,7 @@
       '</div>' +
       '<p class="muted small">Electricity ' + settings.importPrice + 'p' + (settings.offPeak ? ' (night ' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + ')' : '') + ', export ' + settings.exportPrice + 'p, ' +
       money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. ' + (advancedLevel() ? '<span class="a" id="editAssump">Change</span>' : 'Standard figures.') + '</p>' +
-      (advancedLevel() ? usageCard(fin) + carCard(fin, gen, kwp, mo) : standardCard(fin)) +
+      (advancedLevel() ? usageCard(fin) + carCard(fin, gen, kwp, mo) : standardCard(fin) + carCard(fin, gen, kwp, mo)) +
       levelSwitch()) +
       pane('battery', batteryCard(gen, kwp, mo).replace('<h3>Battery</h3>', '')) +
       pane('report',
@@ -2241,6 +2242,26 @@
         showResults({ keepScroll: true });
       });
     });
+    function evChanged() {
+      saveSettings();
+      state.batteryChoice = settings.car ? 'car' : (state.batteryChoice === 'car' ? null : state.batteryChoice);
+      showResults({ keepScroll: true, keepCollapsed: true });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-ev]'), function (b) {
+      b.addEventListener('click', function () {
+        var v = +b.getAttribute('data-ev');
+        settings.car = v ? 1 : 0;
+        settings.carSolar = v === 2 ? 1 : 0;
+        if (v) applyCarBattery(settings.carBatteryCap || 60);
+        evChanged();
+        toast(v ? 'Car added to the figures' : 'Car taken out of the figures');
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-evcap]'), function (b) {
+      b.addEventListener('click', function () { applyCarBattery(+b.getAttribute('data-evcap')); evChanged(); });
+    });
+    on('evMinus', 'click', function () { applyCarBattery((settings.carBatteryCap || 60) - 5); evChanged(); });
+    on('evPlus', 'click', function () { applyCarBattery((settings.carBatteryCap || 60) + 5); evChanged(); });
     function setCustomBattery(v) {
       setPref('batteryCustom', String(v));
       state.batteryChoice = 'custom';
@@ -2321,13 +2342,14 @@
       '<button data-level="advanced"' + (adv ? ' class="on"' : '') + '>Advanced</button></div>' +
       '<p class="muted small" style="margin-top:0">' + (adv
         ? 'Advanced: your own energy use, car, heat pump, tariff, costs and panels.'
-        : 'Standard: a typical UK home and today\'s typical prices. Switch to Advanced to enter your own.') + '</p>';
+        : 'Standard: a typical UK home and today\'s typical prices, plus your electric car (set in Battery). Switch to Advanced to enter your own.') + '</p>';
   }
 
   /* The figures Standard uses, in place of the energy-use and car cards. */
   function standardCard(fin) {
     return '<h3>' + ico('house') + 'Typical UK home</h3><div class="card">' +
       line('Electricity use', fmt(settings.annualUse) + ' kWh a year<div class="muted small">Ofgem typical household</div>') +
+      (settings.car ? line('Electric car', fmt(fin.carUse) + ' kWh a year<div class="muted small">' + fmt(settings.carBatteryCap || 60) + ' kWh battery, ' + (settings.carSolar ? 'solar-aware' : 'standard') + ' charger · set in Battery</div>') : '') +
       line('Electricity price', settings.importPrice + 'p per kWh<div class="muted small">Ofgem price cap, all day</div>') +
       line('Export payment', settings.exportPrice + 'p per kWh') +
       line('Panels', settings.panelWatts + ' W each<div class="muted small">' + fmt(settings.panelLength, 2) + ' × ' + fmt(settings.panelWidth, 2) + ' m</div>') +
@@ -2422,8 +2444,8 @@
           (settings.offPeak && settings.gridCharge !== 0 ? ', the rest only from the night rate.' : ', so the rest would not be used.') : '') +
         (o.home && Math.abs(cKwh - o.home.kwh) > 0.01 ? ' Suggested for the house: ' + fmt(o.home.kwh, 1) + ' kWh.' : '')
     }[choice];
-    var four = advancedLevel();
-    var html = '<h3>Battery</h3>' + (advancedLevel() ? tariffBox() : '') +
+    var four = advancedLevel() || !!settings.car;
+    var html = '<h3>Battery</h3>' + (advancedLevel() ? tariffBox() : evBox()) +
       '<div class="tiles' + (four ? ' four' : '') + '">' + tile('home', 'Home use', o.home) + (four ? tile('car', 'Home + car', o.car) : '') + tile('max', 'Max capacity', o.max) + tile('custom', 'Your size', custom) + '</div>' +
       (choice === 'custom' ? '<div class="stepper">' +
         '<button id="bMinus" data-kwh="' + cKwh + '" aria-label="Smaller battery"' + (cKwh <= 1 ? ' disabled' : '') + '>−</button>' +
@@ -2455,6 +2477,38 @@
         (inc ? '<p class="muted small">The figures above currently include a ' + fmt(inc, 1) + ' kWh battery. <span class="a" id="batRemove">Take it out</span></p>' : '');
     }
     return html;
+  }
+
+  /* Standard level: the electric car, if any. Each charge comes from its battery size (a plug-in hybrid is charged
+     almost full, an electric car topped up from about 20% to 80%); how often comes from typical UK driving. */
+  var EV = { milesYear: 7000, milesPerKwh: 3.5, chargerEff: 0.9, caps: [15, 40, 60, 80, 100] };
+  function applyCarBattery(cap) {
+    cap = Math.max(5, Math.min(150, Math.round(cap)));
+    settings.carBatteryCap = cap;
+    var perCharge = cap * (cap < 30 ? 0.9 : 0.6) / EV.chargerEff;
+    var weekly = EV.milesYear / 52 / EV.milesPerKwh / EV.chargerEff;
+    settings.carKwh = Math.round(perCharge * 10) / 10;
+    settings.carCharges = Math.round(Math.min(7, weekly / perCharge) * 10) / 10;
+  }
+  function evBox() {
+    var c = settings.car ? (settings.carSolar ? 2 : 1) : 0, cap = settings.carBatteryCap || 60;
+    var html = '<div class="card" style="padding:10px 12px;margin-bottom:10px"><div class="muted small" style="margin-bottom:6px">' + ico('car') + 'Electric car charged at home</div>' +
+      '<div class="chips">' + [['No car', 0], ['Standard charger', 1], ['Solar-aware charger', 2]].map(function (x) {
+        return '<button class="chip' + (c === x[1] ? ' on' : '') + '" data-ev="' + x[1] + '">' + x[0] + '</button>';
+      }).join('') + '</div>';
+    if (c) {
+      html += '<div class="muted small" style="margin:12px 0 4px">Car battery capacity, kWh</div>' +
+        '<div class="stepper sm"><button id="evMinus" aria-label="Smaller car battery"' + (cap <= 5 ? ' disabled' : '') + '>−</button>' +
+        '<div class="mid"><b>' + fmt(cap) + ' kWh</b><span>' + (cap < 30 ? 'plug-in hybrid' : 'electric car') + '</span></div>' +
+        '<button id="evPlus" aria-label="Bigger car battery"' + (cap >= 150 ? ' disabled' : '') + '>+</button></div>' +
+        '<div class="chips">' + EV.caps.map(function (k) {
+          return '<button class="chip' + (k === cap ? ' on' : '') + '" data-evcap="' + k + '">' + (k < 30 ? 'Hybrid ' : '') + k + '</button>';
+        }).join('') + '</div>' +
+        '<p class="muted small" style="margin:8px 0 2px">' + (c === 2 ? 'Uses spare solar first, then' : 'Plugged in from 18:00 and') + ' finished by 07:00. With typical UK driving (about ' + fmt(EV.milesYear) +
+        ' miles a year) that is about ' + fmt(settings.carCharges, 1) + ' charges a week of ' + fmt(settings.carKwh) + ' kWh, ' + fmt(settings.carKwh * settings.carCharges * 52) + ' kWh a year. ' +
+        'The Home + car battery size includes it.</p>';
+    }
+    return html + '</div>';
   }
 
   /* The tariff, chosen right in the battery section: standard single rate or a cheap night rate. */
@@ -2599,7 +2653,7 @@
     function levelText() {
       $('wLevelText').textContent = advancedLevel()
         ? 'Advanced: you enter your own energy use, car charging, heat pump, tariff, costs and panel details.'
-        : 'Standard: quick, with a typical UK home and typical prices. You can switch to Advanced at any time.';
+        : 'Standard: quick, with a typical UK home and typical prices, plus your electric car if you have one. You can switch to Advanced at any time.';
       Array.prototype.forEach.call(document.querySelectorAll('[data-wlevel]'), function (x) { x.classList.toggle('on', x.getAttribute('data-wlevel') === level); });
     }
     levelText();
@@ -2991,7 +3045,7 @@
     level = l;
     setPref('level', l);
     settings = advancedLevel() ? loadSettings() : standardSettings();
-    if (state.batteryChoice === 'car' && !advancedLevel()) state.batteryChoice = null;
+    if (state.batteryChoice === 'car' && !settings.car) state.batteryChoice = null;
     toast(advancedLevel() ? 'Advanced: your own figures' : 'Standard: typical UK figures');
     if (!$('overlay').hidden && $('setClose')) { showSettings(); }
     closeSettings(true, true);
