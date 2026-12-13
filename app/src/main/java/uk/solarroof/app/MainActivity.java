@@ -1093,6 +1093,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String solarProxy() {
+            return BuildConfig.SOLAR_PROXY;
+        }
+
+        @JavascriptInterface
         public void checkUpdate() {
             runOnUiThread(() -> Updater.check(MainActivity.this, true));
         }

@@ -483,10 +483,36 @@
 
   /* ------------------------------------------------------------------ Google Solar API */
 
+  /* The app's own server, when the build has one: it holds the Google key and keeps to the monthly limit. */
+  function solarProxy() {
+    try { return (native && native.solarProxy && native.solarProxy()) || ''; } catch (e) { return ''; }
+  }
   function solarUrl(p, quality, expanded) {
-    return 'https://solar.googleapis.com/v1/buildingInsights:findClosest?location.latitude=' + p.lat.toFixed(7) +
+    var proxy = solarProxy();
+    return (proxy ? proxy.replace(/\/+$/, '') : 'https://solar.googleapis.com') +
+      '/v1/buildingInsights:findClosest?location.latitude=' + p.lat.toFixed(7) +
       '&location.longitude=' + p.lng.toFixed(7) + '&requiredQuality=' + quality +
-      (expanded ? '&experiments=EXPANDED_COVERAGE' : '') + '&key=' + encodeURIComponent(apiKey());
+      (expanded ? '&experiments=EXPANDED_COVERAGE' : '') + (proxy ? '' : '&key=' + encodeURIComponent(apiKey()));
+  }
+
+  /* Google roof readings are capped (10,000 a month for the whole app, and a daily cap per connection). */
+  function limitReached(json) {
+    state.mode = 'picked';
+    var e = (json && json.error) || {}, mine = e.status === 'LIMIT_REACHED';
+    var when = e.resetsOn ? niceDate(e.resetsOn) : '';
+    var msg = mine && e.reason === 'month'
+      ? 'This month\'s Google roof readings have all been used. They start again on ' + (when || 'the 1st of next month') + '.'
+      : mine && e.reason === 'ip'
+        ? 'You have reached today\'s limit of Google roof readings. It resets ' + (when ? 'on ' + when : 'tomorrow') + '.'
+        : 'Google roof readings are paused for now. Please try again later.';
+    sheet('<h2>Temporary limit reached</h2>' +
+      '<div class="notice warn">' + msg + '</div>' +
+      '<p class="muted small" style="margin-top:10px">Meanwhile, draw the roof yourself, on the satellite map or on a photo of the roof. It gives the same results.</p>' +
+      '<div class="row"><button class="btn grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
+      '<button class="btn block ghost" id="newSearch">New search</button>');
+    on('goManual', 'click', startTrace);
+    on('goPhoto', 'click', startFromPhoto);
+    on('newSearch', 'click', newSearch);
   }
 
   function analyseGoogle() {
@@ -497,6 +523,7 @@
       if (r.status === 404) return httpGet(solarUrl(p, 'BASE', true));
       return r;
     }).then(function (r) {
+      if (r.status === 429) { limitReached(r.json); return; }
       if (r.status === 200 && r.json && r.json.solarPotential) {
         var model = S.parseBuildingInsights(r.json);
         if (!model.panels.length) { googleProblem('Google found the building but no space for panels on its roof.'); return; }
@@ -2014,7 +2041,8 @@
 
     var rec = placeRecord(wallet());
     var html =
-      (rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
+      (freePeriod() ? '<div class="notice" style="margin-bottom:10px">Free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</div>' : '') +
+      (!freePeriod() && rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
       '<div class="seg" style="margin-bottom:10px"><button id="viewRoof" class="on">Satellite</button><button id="viewPhoto">Photo</button></div>' +
       '<div class="stats">' +
       '<div class="stat sun"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span></div>' +
@@ -2350,9 +2378,13 @@
       '<p style="margin:6px 0"><b>2.</b> Let Google measure the roof, or draw it yourself on the map or on a photo.</p>' +
       '<p style="margin:6px 0"><b>3.</b> See the panels, output, savings, payback and battery options, and save a PDF report.</p>' +
       '</div>' +
-      '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + priceTag('result') +
-      ' and the PDF report ' + priceTag('report') + ', or ' + priceTag('bundle') + ' for both (20% off).' +
-      (launchOn() ? ' <b>' + launchNote() + '</b>' : '') + '</div>' +
+      (freePeriod()
+        ? '<div class="notice" style="margin-top:12px"><b>Everything is free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</b> From ' + niceDate(dayAfter(FREE_UNTIL)) +
+          ': your first result free, then the results for a roof £1 and the PDF report £1, or £1.60 for both (20% off)' +
+          (LAUNCH.off && LAUNCH.ends ? ', with ' + Math.round(LAUNCH.off * 100) + '% off everything until ' + niceDate(LAUNCH.ends) : '') + '.</div>'
+        : '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + priceTag('result') +
+          ' and the PDF report ' + priceTag('report') + ', or ' + priceTag('bundle') + ' for both (20% off).' +
+          (launchOn() ? ' <b>' + launchNote() + '</b>' : '') + '</div>') +
       '<h3>Disclaimer</h3>' +
       '<div class="notice warn" id="welcomeDisc">' + esc(S.DISCLAIMER) + '</div>' +
       '<label class="f" style="display:flex;gap:10px;align-items:center;margin-top:14px"><input type="checkbox" id="welcomeHide" style="width:auto"' + (hidden ? ' checked' : '') + '>' +
@@ -2371,8 +2403,15 @@
      Launch offer: 50% off everything until LAUNCH.ends (a date like '2027-03-31'; '' = no end date set yet).
      UK rules: an introductory price must be genuine, so the full prices must really apply once it ends. */
   var LIST = { result: 100, report: 100, bundle: 160 };
-  var LAUNCH = { off: 0.5, ends: '' };
-  function launchOn() { return LAUNCH.off > 0 && (!LAUNCH.ends || new Date().toISOString().slice(0, 10) <= LAUNCH.ends); }
+  var LAUNCH = { off: 0.5, ends: '2027-03-30' };
+  // Everything free (PDF report included) until this date; the launch offer runs from the day after.
+  var FREE_UNTIL = '2027-01-31';
+  function today() { return new Date().toISOString().slice(0, 10); }
+  // Development builds can preview the paid screens before the free period ends (Settings).
+  function freePeriod() { return !!FREE_UNTIL && today() <= FREE_UNTIL && !(TEST_PURCHASES && getPref('previewPaid') === '1'); }
+  function launchOn() { return !freePeriod() && LAUNCH.off > 0 && (!LAUNCH.ends || today() <= LAUNCH.ends); }
+  function niceDate(d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }); }
+  function dayAfter(d) { var t = new Date(d + 'T12:00:00'); t.setDate(t.getDate() + 1); return t.toISOString().slice(0, 10); }
   function pence(p) { return p >= 100 ? '£' + (p % 100 ? (p / 100).toFixed(2) : p / 100) : p + 'p'; }
   function priceNow(kind) { return Math.round(LIST[kind] * (launchOn() ? 1 - LAUNCH.off : 1)); }
   /* Price for display: during the launch offer the full price is struck through. */
@@ -2381,7 +2420,7 @@
   }
   function launchNote() {
     if (!launchOn()) return '';
-    var end = LAUNCH.ends ? new Date(LAUNCH.ends + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    var end = LAUNCH.ends ? niceDate(LAUNCH.ends) : '';
     return 'Launch offer: ' + Math.round(LAUNCH.off * 100) + '% off everything' + (end ? ' until ' + end : '') + '.';
   }
   // Until Google Play Billing is added, every purchase is a test purchase: nothing is charged.
@@ -2435,7 +2474,7 @@
       w.places.push(rec);
       if (kind === 'free') w.free = Math.max(0, w.free - 1);
     }
-    if (rec && (kind === 'bundle' || kind === 'report')) rec.report = 1;
+    if (rec && (kind === 'bundle' || kind === 'report' || kind === 'promo')) rec.report = 1;
     saveWallet(w);
     if (rec) state.paidPlace = rec.id;
     return rec;
@@ -2445,10 +2484,12 @@
   function resultsUnlocked() {
     var w = wallet();
     if (placeRecord(w)) return true;
+    // Free period: the roof is unlocked with its report and stays unlocked afterwards.
+    if (freePeriod()) { unlock('promo'); return true; }
     if (w.free > 0) { unlock('free'); toast('Your first result is free', 3500); return true; }
     return false;
   }
-  function reportUnlocked() { var rec = placeRecord(wallet()); return !!(rec && rec.report); }
+  function reportUnlocked() { if (freePeriod()) return true; var rec = placeRecord(wallet()); return !!(rec && rec.report); }
 
   /* Buys one of the products, then carries on. Google Play Billing will plug in here. */
   function buy(kind, then) {
@@ -2507,7 +2548,9 @@
     return '<h3>Results and reports</h3>' +
       '<p class="muted small">Free results left: ' + w.free + '. Roofs unlocked: ' + w.places.length + (w.places.length ? ' (' + withPdf + ' with the PDF report)' : '') + '.' +
       (TEST_PURCHASES ? ' Test version: purchases are free.' : '') + '</p>' +
-      (TEST_PURCHASES ? '<button class="btn block ghost" id="setResetBuy">Reset test purchases and the free result</button>' : '');
+      (TEST_PURCHASES ? '<button class="btn block ghost" id="setResetBuy">Reset test purchases and the free result</button>' +
+        (FREE_UNTIL && today() <= FREE_UNTIL ? '<label class="f" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="setPreviewPaid" style="width:auto"' +
+          (getPref('previewPaid') === '1' ? ' checked' : '') + '><span style="margin:0">Preview the paid version (as after ' + niceDate(FREE_UNTIL) + ')</span></label>' : '') : '');
   }
 
   function newSearch() {
@@ -2589,6 +2632,12 @@
     $('overlayBody').innerHTML = html;
     on('setUpdate', 'click', function () { native.checkUpdate(); });
     on('setAbout', 'click', showWelcome);
+    on('setPreviewPaid', 'change', function () {
+      setPref('previewPaid', $('setPreviewPaid').checked ? '1' : '0');
+      state.paidPlace = null;
+      toast($('setPreviewPaid').checked ? 'Showing the paid version' : 'Back to the free period');
+      if (state.mode === 'results' || state.mode === 'paywall') showResults({ keepScroll: true });
+    });
     on('setResetBuy', 'click', function () {
       saveWallet({ free: 1, places: [] });
       state.paidPlace = null;

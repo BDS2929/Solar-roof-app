@@ -29,6 +29,7 @@ jobs:
       - name: Build the APK
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          SOLAR_PROXY: ${{ vars.SOLAR_PROXY }}
         run: gradle --no-daemon assembleRelease
 
       - name: Name the APK
