@@ -49,6 +49,8 @@
     co2PerKwh: 0.18,        // kg CO2 per kWh of grid electricity displaced (approximate)
     minPanels: 4,           // smallest group worth fitting on a Google roof face
     tidy: 1,                // 1 = tidy rectangular blocks, 0 = squeeze in the most panels
+    obstacleGap: 0.2,       // m kept clear around an obstacle area (roof window, chimney)
+    dotRadius: 0.3,         // m clear radius around an obstacle dot (vent pipe, aerial)
 
     // Car charged at home
     car: 0,                 // 1 = a car (electric or plug-in hybrid) is charged at home
@@ -145,6 +147,19 @@
     return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
   }
 
+  /* True if the axis-aligned rectangle [u0,u1]x[v0,v1] overlaps the polygon at all. */
+  function rectHitsPoly(u0, v0, u1, v1, poly) {
+    var i, n = poly.length;
+    for (i = 0; i < n; i++) if (poly[i].x > u0 && poly[i].x < u1 && poly[i].y > v0 && poly[i].y < v1) return true;
+    if (pointInPoly(u0, v0, poly) || pointInPoly(u1, v0, poly) || pointInPoly(u1, v1, poly) || pointInPoly(u0, v1, poly)) return true;
+    var r = [{ x: u0, y: v0 }, { x: u1, y: v0 }, { x: u1, y: v1 }, { x: u0, y: v1 }];
+    for (i = 0; i < n; i++) {
+      var a = poly[i], b = poly[(i + 1) % n];
+      for (var k = 0; k < 4; k++) if (segmentsCross(a, b, r[k], r[(k + 1) % 4])) return true;
+    }
+    return false;
+  }
+
   /* True if the axis-aligned rectangle [u0,u1]x[v0,v1] lies fully inside the polygon. */
   function rectInPoly(u0, v0, u1, v1, poly) {
     if (!pointInPoly(u0, v0, poly) || !pointInPoly(u1, v0, poly) ||
@@ -220,6 +235,21 @@
    */
   function layoutFace(face, opts) {
     opts = opts || {};
+    /* With obstacles, two layouts are compared: the normal grid with the panels that touch an
+       obstacle taken out (rows stay lined up), and a layout packed round the obstacles. The
+       packed one is used only if it fits more panels. */
+    if (face.obstacles && face.obstacles.length && !opts._packed) {
+      var free = layoutFace(Object.assign({}, face, { obstacles: [] }), opts);
+      var packed = layoutFace(face, Object.assign({}, opts, { _packed: true }));
+      var kept = (free.rects || []).filter(function (r) { return packed.clear(r[0], r[1], r[2], r[3]); });
+      var out = kept.length >= packed.count
+        ? Object.assign({}, free, { panels: kept.map(packed.toPanel), count: kept.length, rects: kept })
+        : Object.assign({}, packed);
+      if (!out.count) out.orientation = null;
+      out.freeCount = free.count;
+      delete out.clear; delete out.toPanel;
+      return out;
+    }
     var L = opts.panelLength || DEFAULTS.panelLength;
     var W = opts.panelWidth || DEFAULTS.panelWidth;
     var s = opts.setback != null ? opts.setback : DEFAULTS.setback;
@@ -264,7 +294,30 @@
       var u = p.x * cosA - p.y * sinA, vPlan = -p.x * sinA - p.y * cosA;
       return { x: u, y: vPlan / cosP };
     }) : null;
+    /* Obstacles marked in this zone: areas (roof windows, chimneys) keep a clear gap round them;
+       dots (vent pipes, aerials) are circles of the given clear radius, measured on the roof. */
+    var toUV = function (p) {
+      var q = pr.toXY(p);
+      return { x: q.x * cosA - q.y * sinA, y: (-q.x * sinA - q.y * cosA) / cosP };
+    };
+    var og = opts.obstacleGap != null ? opts.obstacleGap : DEFAULTS.obstacleGap;
+    var obsAreas = [], obsDots = [];
+    (face.obstacles || []).forEach(function (o) {
+      if (o.type === 'dot' && o.point) obsDots.push({ c: toUV(o.point), r: o.radius || DEFAULTS.dotRadius });
+      else if (o.points && o.points.length >= 3) obsAreas.push(o.points.map(toUV));
+    });
+    var hasObs = obsAreas.length + obsDots.length > 0;
+    function clearOfObstacles(u0, v0, u1, v1) {
+      for (var i = 0; i < obsDots.length; i++) {
+        var d = obsDots[i], dx = Math.max(u0 - d.c.x, 0, d.c.x - u1), dy = Math.max(v0 - d.c.y, 0, d.c.y - v1);
+        if (dx * dx + dy * dy < d.r * d.r) return false;
+      }
+      for (var k = 0; k < obsAreas.length; k++) if (rectHitsPoly(u0 - og, v0 - og, u1 + og, v1 + og, obsAreas[k])) return false;
+      return true;
+    }
+
     function inRegions(u0, v0, u1, v1) {
+      if (hasObs && !clearOfObstacles(u0, v0, u1, v1)) return false;
       if (clip && !rectInPoly(u0, v0, u1, v1, clip)) return false;
       if (!regions.length) return true;
       var um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
@@ -315,12 +368,20 @@
     function row(v, w, h) {
       var key = Math.round(v * 1000) + '|' + w;
       if (rowCache[key]) return rowCache[key];
-      var P = w + g, best = { n: 0 };
-      rowIntervals(v, w, h).forEach(function (iv) {
+      var P = w + g, best = { n: 0 }, ivs = rowIntervals(v, w, h);
+      ivs.forEach(function (iv) {
         var n = Math.floor((iv.b - iv.a) / P + 1e-9) + 1;
         var mid = (iv.a + iv.b - (n - 1) * P) / 2 + (n * P - g) / 2;
         if (n > best.n || (n === best.n && Math.abs(mid - cu) < Math.abs(best.mid - cu))) best = { n: n, a: iv.a, b: iv.b, mid: mid };
       });
+      // Round obstacles a row can carry on past them: panels packed into every gap, left to right.
+      if (hasObs && ivs.length > 1) {
+        var st = [], next = -Infinity;
+        ivs.forEach(function (iv) {
+          for (var u = Math.max(iv.a, next); u <= iv.b + 1e-9; u += P) { st.push(u); next = u + P; }
+        });
+        if (st.length > best.n) best = Object.assign({}, best, { n: st.length, starts: st });
+      }
       rowCache[key] = best;
       return best;
     }
@@ -410,6 +471,10 @@
     var use = [], orientation = null;
     function place(rows, m, lo, hi) {
       rows.forEach(function (r) {
+        if (!m && r.r.starts) {
+          r.r.starts.forEach(function (u) { use.push([u, r.v, u + r.w, r.v + r.h]); });
+          return;
+        }
         var P = r.w + g, n = m || r.n;
         var a = m ? lo : r.r.a, b = m ? hi : r.r.b - (n - 1) * P;
         var u0 = Math.max(a, Math.min(b, cu - (n * P - g) / 2));
@@ -451,13 +516,16 @@
       var vp = v * cosP;
       return pr.toLL({ x: u * cosA - vp * sinA, y: -u * sinA - vp * cosA });
     }
-    var panels = use.map(function (r) {
+    function toPanel(r) {
       return {
         corners: [back(r[0], r[1]), back(r[2], r[1]), back(r[2], r[3]), back(r[0], r[3])],
         center: back((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
       };
-    });
-    return { panels: panels, count: panels.length, orientation: orientation, planArea: planArea, roofArea: planArea / cosP };
+    }
+    var panels = use.map(toPanel);
+    var result = { panels: panels, count: panels.length, orientation: orientation, planArea: planArea, roofArea: planArea / cosP, rects: use };
+    if (opts._packed) { result.clear = clearOfObstacles; result.toPanel = toPanel; }
+    return result;
   }
 
   /*

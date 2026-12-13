@@ -476,3 +476,66 @@ test('night charging can be switched off, and the battery figures say what it sa
   const flat = S.batteryFigures(G35, 3.5, {}, 5);
   assert.strictEqual(flat.night, null);
 });
+
+/* ---------------- obstacles in a zone ---------------- */
+
+// A point on the face(az, 10, 5) roof: a metres along the gutter from its first corner, b metres (plan) up from the gutter
+function onRoof(az, a, b) {
+  const pr = S.projection(LAT, LNG), A = az * Math.PI / 180;
+  const d = { x: Math.sin(A), y: Math.cos(A) }, u = { x: Math.cos(A), y: -Math.sin(A) };
+  return pr.toLL({ x: u.x * a - d.x * b, y: u.y * a - d.y * b });
+}
+function planDist(p, q) {
+  const pr = S.projection(p.lat, p.lng), d = pr.toXY(q);
+  return Math.hypot(d.x, d.y);
+}
+// distance (plan) from a point to a panel quad's nearest edge or inside = 0
+function distToPanel(pt, panel) {
+  const pr = S.projection(pt.lat, pt.lng), c = panel.corners.map(pr.toXY);
+  if (S.pointInPoly(0, 0, c)) return 0;
+  let best = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) % 4], ex = b.x - a.x, ey = b.y - a.y;
+    const t = Math.max(0, Math.min(1, -(a.x * ex + a.y * ey) / (ex * ex + ey * ey)));
+    best = Math.min(best, Math.hypot(a.x + t * ex, a.y + t * ey));
+  }
+  return best;
+}
+
+test('obstacle dot: panels keep clear of a vent pipe, and only a few are lost', () => {
+  const pts = face(180, 10, 5);
+  const free = S.layoutFace({ points: pts, pitch: 35, azimuth: 180 }, { setback: 0.4 });
+  const vent = onRoof(180, 5.3, 2.4);
+  const r = S.layoutFace({ points: pts, pitch: 35, azimuth: 180, obstacles: [{ type: 'dot', point: vent, radius: 0.3 }] }, { setback: 0.4 });
+  assert.ok(r.count < free.count && r.count >= free.count - 4, `${r.count} of ${free.count}`);
+  assert.strictEqual(r.freeCount, free.count);
+  // 0.3 m on the roof is at least 0.3 x cos(35) in plan along the slope
+  for (const p of r.panels) assert.ok(distToPanel(vent, p) >= 0.3 * Math.cos(35 * Math.PI / 180) - 0.01, `panel ${distToPanel(vent, p)} m from vent`);
+});
+
+test('obstacle area: no panel within the clear gap of a roof window', () => {
+  const pts = face(180, 10, 5);
+  const win = [onRoof(180, 4, 1.5), onRoof(180, 5, 1.5), onRoof(180, 5, 2.5), onRoof(180, 4, 2.5)];
+  const r = S.layoutFace({ points: pts, pitch: 35, azimuth: 180, obstacles: [{ type: 'area', points: win }] }, { setback: 0.4 });
+  assert.ok(r.count > 0 && r.count < r.freeCount);
+  const pr = S.projection(LAT, LNG), w = win.map(pr.toXY);
+  for (const p of r.panels) {
+    const c = p.corners.map(pr.toXY);
+    for (const q of c) assert.ok(!S.pointInPoly(q.x, q.y, w));
+    for (const q of w) assert.ok(!S.pointInPoly(q.x, q.y, c));
+    for (const q of win) assert.ok(distToPanel(q, p) >= 0.2 * Math.cos(35 * Math.PI / 180) - 0.01);
+  }
+});
+
+test('obstacles: panels never overlap each other, whichever layout wins', () => {
+  const pts = face(180, 10, 5);
+  for (const at of [[2, 1], [5, 2.4], [7.2, 3.5], [9, 0.8]]) {
+    const r = S.layoutFace({ points: pts, pitch: 35, azimuth: 180, obstacles: [{ type: 'dot', point: onRoof(180, at[0], at[1]), radius: 0.5 }] }, { setback: 0.3, tidy: 0 });
+    for (let i = 0; i < r.rects.length; i++) for (let j = i + 1; j < r.rects.length; j++) {
+      const a = r.rects[i], b = r.rects[j];
+      const overlap = a[0] < b[2] - 1e-6 && b[0] < a[2] - 1e-6 && a[1] < b[3] - 1e-6 && b[1] < a[3] - 1e-6;
+      assert.ok(!overlap, `panels ${i} and ${j} overlap with a dot at ${at}`);
+    }
+    assert.ok(r.count <= r.freeCount);
+  }
+});

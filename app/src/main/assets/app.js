@@ -78,7 +78,8 @@
     pvgisBusy: {},
     shift: { e: 0, n: 0 }, // metres Google's outlines are moved to sit on the photo
     clip: null,           // outline of the user's own roof, or null
-    drawTarget: 'face'    // what the corner taps are for: 'face' or 'clip'
+    drawTarget: 'face',   // what the corner taps are for: 'face', 'clip', 'obstacle' (an area) or 'dot'
+    dotRadius: 0.35       // clear radius for the next obstacle dot, m
   };
   var layers = { pick: [], draw: [], google: [], faces: [], clip: [] };
 
@@ -603,7 +604,26 @@
         f.panelPolys.push(poly);
         layers.faces.push(poly);
       });
+      (f.obstacles || []).forEach(function (o, oi) {
+        var shape = new gm.Polygon({
+          map: map, paths: o.type === 'dot' ? dotRing(f, o) : o.points, clickable: true, zIndex: 4,
+          strokeColor: '#FF5C6C', strokeWeight: 2, fillColor: '#FF5C6C', fillOpacity: 0.45
+        });
+        shape.addListener('click', function () { onObstacleTap(f, oi); });
+        layers.faces.push(shape);
+      });
     });
+  }
+
+  /* A dot's clear circle on the roof, as seen from above (shorter up the slope). */
+  function dotRing(f, o) {
+    var pr = S.projection(o.point.lat, o.point.lng), A = f.azimuth * Math.PI / 180, k = Math.cos((f.pitch || 0) * Math.PI / 180);
+    var out = [];
+    for (var i = 0; i < 20; i++) {
+      var t = i / 20 * 2 * Math.PI, a = o.radius * Math.cos(t), b = o.radius * Math.sin(t) * k;
+      out.push(pr.toLL({ x: Math.cos(A) * a + Math.sin(A) * b, y: -Math.sin(A) * a + Math.cos(A) * b }));
+    }
+    return out;
   }
 
   /* ------------------------------------------------------------------ lining up with the photo */
@@ -760,6 +780,7 @@
     };
     state.faces.forEach(function (f) { if (!f.auto) f.points.forEach(function (q) { check(q, false); }); });
     (state.clip || []).forEach(function (q) { check(q, false); });
+    state.faces.forEach(function (f) { (f.obstacles || []).forEach(function (o) { (o.points || []).forEach(function (q) { check(q, false); }); }); });
     state.drawPts.forEach(function (q, i) { check(q, i === 0); });
     return best || { p: p, snap: false, isFirst: false };
   }
@@ -786,7 +807,7 @@
   function addCorner() {
     var s = snapped(crossPoint()), pts = state.drawPts;
     if (s.isFirst && pts.length >= 3) {          // back on the first corner: the zone is closed
-      if (state.drawTarget === 'clip') finishClip(); else finishFace();
+      finishDrawing();
       return;
     }
     if (pts.length) {
@@ -799,15 +820,23 @@
     renderDrawSheet();
   }
 
+  function finishDrawing() {
+    if (state.drawTarget === 'clip') finishClip();
+    else if (state.drawTarget === 'obstacle') finishObstacle();
+    else finishFace();
+  }
+
   function renderDrawSheet() {
-    var n = state.drawPts.length, clip = state.drawTarget === 'clip';
-    var tip = clip
+    var n = state.drawPts.length, clip = state.drawTarget === 'clip', obs = state.drawTarget === 'obstacle';
+    var tip = obs
+      ? 'Put the crosshair on each corner of the <span class="hl">roof window, chimney or dormer</span> and tap Add corner. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.'
+      : clip
       ? 'Put the crosshair on each corner of <span class="hl">your own roof</span> and tap Add corner. For a semi or terrace, follow the party wall.'
       : n === 0 ? 'Start at one end of the <span class="hl">gutter</span> (the lowest edge of this slope). Move the map so the crosshair is on that corner, then tap Add corner.'
       : n === 1 ? 'Now the other end of the <span class="hl">gutter</span>. These two corners set which way the zone faces.'
       : 'Carry on round the zone.' + (n >= 3 ? ' Tap Finish zone, or add the first corner again to close it.' : '');
     sheet(
-      '<div class="row"><h2 class="grow" style="margin:0">' + (clip ? 'Only my house' : 'Draw zone ' + (state.faces.length + 1)) + '</h2>' +
+      '<div class="row"><h2 class="grow" style="margin:0">' + (obs ? 'Obstacle in zone ' + (state.editing + 1) : clip ? 'Only my house' : 'Draw zone ' + (state.faces.length + 1)) + '</h2>' +
       '<span class="muted small">' + plural(n, 'corner') + '</span></div>' +
       '<p class="small" style="margin:6px 0 10px">' + tip + '</p>' +
       '<div class="row">' +
@@ -816,12 +845,12 @@
       '</div>' +
       '<div class="row" style="margin-top:8px">' +
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
-      '<button class="btn grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip ? 'Done' : 'Finish zone') + '</button>' +
+      '<button class="btn grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
       '</div>' +
       '<p class="muted small" style="margin-top:8px">Pinch to zoom in close. The crosshair turns green when it will snap to a corner you already drew.</p>');
     on('addCorner', 'click', addCorner);
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
-    on('done', 'click', function () { if (state.drawTarget === 'clip') finishClip(); else finishFace(); });
+    on('done', 'click', finishDrawing);
     on('cancel', 'click', cancelDraw);
     updateRubber();
   }
@@ -834,11 +863,11 @@
 
   function redrawDraft() {
     clearLayer('draw');
-    var pts = state.drawPts, clip = state.drawTarget === 'clip';
+    var pts = state.drawPts, obs = state.drawTarget === 'obstacle', clip = state.drawTarget === 'clip' || obs;
     if (pts.length >= 2) {
       layers.draw.push(new gm.Polyline({
         map: map, path: pts.concat(pts.length >= 3 ? [pts[0]] : []), clickable: false,
-        strokeColor: '#FFFFFF', strokeWeight: 2, strokeOpacity: 0.9
+        strokeColor: obs ? '#FF5C6C' : '#FFFFFF', strokeWeight: 2, strokeOpacity: 0.9
       }));
       if (!clip) layers.draw.push(new gm.Polyline({
         map: map, path: [pts[0], pts[1]], clickable: false, strokeColor: '#4DD4FF', strokeWeight: 5
@@ -847,7 +876,7 @@
     pts.forEach(function (p, i) {
       layers.draw.push(new gm.Circle({
         map: map, center: p, radius: 0.35, clickable: false,
-        strokeColor: '#FFFFFF', strokeWeight: 2, fillColor: !clip && i < 2 ? '#4DD4FF' : '#FFB020', fillOpacity: 1
+        strokeColor: '#FFFFFF', strokeWeight: 2, fillColor: obs ? '#FF5C6C' : !clip && i < 2 ? '#4DD4FF' : '#FFB020', fillOpacity: 1
       }));
     });
   }
@@ -855,9 +884,98 @@
   function cancelDraw() {
     clearLayer('draw');
     state.drawPts = [];
+    var target = state.drawTarget;
     state.drawTarget = 'face';
+    if ((target === 'obstacle' || target === 'dot') && state.faces[state.editing]) { showFaceEditor(); return; }
     if (state.faces.length) { state.mode = 'results'; showResults(); }
     else { state.mode = 'picked'; pick(state.pick, state.pick && state.pick.label); }
+  }
+
+  /* ------------------------------------------------------------------ obstacles in a zone */
+
+  var DOT_SIZES = [[0.2, 'Small 20 cm', 'vent pipe'], [0.35, 'Medium 35 cm', 'flue or aerial'], [0.5, 'Large 50 cm', 'satellite dish']];
+
+  function zoomForObstacles() {
+    if (map.getZoom() < 20) map.setZoom(Math.max(20, Math.min(maxImageryZoom, 21)));
+  }
+
+  function startObstacleArea() {
+    state.drawTarget = 'obstacle';
+    state.mode = 'drawing';
+    state.drawPts = [];
+    zoomForObstacles();
+    renderDrawSheet();
+  }
+
+  function finishObstacle() {
+    var f = state.faces[state.editing], pts = state.drawPts.slice();
+    clearLayer('draw');
+    state.drawPts = [];
+    state.drawTarget = 'face';
+    if (f) (f.obstacles = f.obstacles || []).push({ type: 'area', points: pts });
+    relayoutAll();
+    showFaceEditor();
+    toast('Obstacle added. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.');
+  }
+
+  function startObstacleDot() {
+    state.drawTarget = 'dot';
+    state.mode = 'drawing';
+    state.drawPts = [];
+    zoomForObstacles();
+    renderDotSheet();
+  }
+
+  function renderDotSheet() {
+    var f = state.faces[state.editing];
+    if (!f) return;
+    var dots = (f.obstacles || []).filter(function (o) { return o.type === 'dot'; }).length;
+    sheet(
+      '<div class="row"><h2 class="grow" style="margin:0">Mark a dot</h2><span class="muted small">zone ' + (state.editing + 1) + (dots ? ' · ' + plural(dots, 'dot') : '') + '</span></div>' +
+      '<p class="small" style="margin:6px 0 10px">Move the map so the crosshair is on the <span class="hl">vent pipe, flue or aerial</span>, choose how much room it needs and tap Place dot. Panels stay outside the circle.</p>' +
+      '<div class="chips">' + DOT_SIZES.map(function (d) {
+        return '<button class="chip' + (Math.abs(state.dotRadius - d[0]) < 0.001 ? ' on' : '') + '" data-dot="' + d[0] + '">' + d[1] + '</button>';
+      }).join('') + '</div>' +
+      '<p class="muted small">Clear radius: small for a ' + DOT_SIZES[0][2] + ', medium for a ' + DOT_SIZES[1][2] + ', large for a ' + DOT_SIZES[2][2] + '.</p>' +
+      '<div class="row" style="margin-top:8px">' +
+      '<button class="btn ghost grow" id="dotDone">Done</button>' +
+      '<button class="btn primary grow" id="placeDot">＋ Place dot</button></div>');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-dot]'), function (b) {
+      b.addEventListener('click', function () { state.dotRadius = +b.getAttribute('data-dot'); renderDotSheet(); });
+    });
+    on('placeDot', 'click', function () {
+      var before = f.layout ? f.layout.count : 0;
+      (f.obstacles = f.obstacles || []).push({ type: 'dot', point: crossPoint(), radius: state.dotRadius });
+      relayoutAll();
+      renderDotSheet();
+      var lost = before - (f.layout ? f.layout.count : 0);
+      toast(lost > 0 ? 'Dot placed: ' + plural(lost, 'panel') + ' fewer' : 'Dot placed: no panels lost', 2500);
+    });
+    on('dotDone', 'click', function () { state.drawTarget = 'face'; showFaceEditor(); });
+  }
+
+  function onObstacleTap(f, oi) {
+    if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
+    var i = state.faces.indexOf(f);
+    if (state.mode !== 'face' || state.editing !== i) { onFaceTap(f, null); return; }
+    var o = f.obstacles[oi];
+    if (!o) return;
+    sheet('<h2>Remove this obstacle?</h2>' +
+      '<p class="muted small">' + (o.type === 'dot' ? 'Dot with a ' + fmt(o.radius * 100) + ' cm clear radius' : 'Area') + ' in zone ' + (i + 1) + '.</p>' +
+      '<div class="row"><button class="btn ghost grow" id="obsKeep">Keep it</button><button class="btn danger grow" id="obsDel">Remove</button></div>');
+    on('obsKeep', 'click', showFaceEditor);
+    on('obsDel', 'click', function () { f.obstacles.splice(oi, 1); relayoutAll(); showFaceEditor(); toast('Obstacle removed'); });
+  }
+
+  function obstacleSection(f) {
+    var obs = f.obstacles || [], dots = obs.filter(function (o) { return o.type === 'dot'; }).length, areas = obs.length - dots;
+    var lost = obs.length && f.layout && f.layout.freeCount != null ? f.layout.freeCount - f.layout.count : 0;
+    return '<h3>Obstacles</h3>' +
+      '<p class="muted small">Mark anything the panels must avoid: a roof window, chimney or dormer as an area, a vent pipe, flue or aerial as a dot.</p>' +
+      '<div class="row"><button class="btn grow" id="obsArea">＋ Area</button><button class="btn grow" id="obsDot">＋ Dot</button></div>' +
+      (obs.length ? '<p class="muted small">' + [areas ? plural(areas, 'area') : '', dots ? plural(dots, 'dot') : ''].filter(Boolean).join(' and ') +
+        ' marked in red' + (lost > 0 ? ': ' + plural(lost, 'panel') + ' fewer because of them' : ': no panels lost') +
+        '. Tap one on the map to remove it. <span class="a" id="obsClear">Remove all</span></p>' : '');
   }
 
   function finishFace() {
@@ -897,6 +1015,7 @@
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
       layoutChoice(f) +
+      obstacleSection(f) +
       '<h3>Faces towards (slopes down to)</h3>' +
       '<div class="chips">' + dirs.map(function (d) {
         return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
@@ -946,6 +1065,9 @@
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
     on('another', 'click', startTrace);
     on('results', 'click', backToResults);
+    on('obsArea', 'click', startObstacleArea);
+    on('obsDot', 'click', startObstacleDot);
+    on('obsClear', 'click', function () { f.obstacles = []; refreshFace(); toast('Obstacles removed'); });
     on('delFace', 'click', function () {
       state.faces.splice(state.editing, 1);
       state.editing = -1;
@@ -1192,7 +1314,8 @@
         var col = pct >= 90 ? 'var(--good)' : pct >= 75 ? 'var(--sun)' : pct >= 60 ? 'var(--warn)' : 'var(--bad)';
         return '<div class="face" data-zone="' + r.f.index + '"><span class="dot" style="background:' + r.f.colour + '"></span>' +
           '<div class="t"><b>' + S.compassName(r.f.azimuth) + ' (' + Math.round(r.f.azimuth) + '°) · ' + fmt(r.f.pitch) + '° pitch</b>' +
-          '<span class="muted small">' + (r.total ? r.count + ' of ' + r.total + ' panels · ' + (r.count ? fmt(r.perKwp) + ' kWh/kWp · ' + fmt(r.kwh) + ' kWh' : 'not used') : 'no room for panels · tap to adjust') + '</span>' +
+          '<span class="muted small">' + (r.total ? r.count + ' of ' + r.total + ' panels · ' + (r.count ? fmt(r.perKwp) + ' kWh/kWp · ' + fmt(r.kwh) + ' kWh' : 'not used') : 'no room for panels · tap to adjust') +
+          (r.f.face && r.f.face.obstacles && r.f.face.obstacles.length ? ' · ' + plural(r.f.face.obstacles.length, 'obstacle') : '') + '</span>' +
           '<div class="bar"><i style="width:' + Math.min(100, pct) + '%;background:' + col + '"></i></div></div>' +
           '<div class="pct" style="color:' + col + '">' + pct + '%</div></div>';
       }).join('') + '</div>' +
@@ -1501,6 +1624,7 @@
       ['panelLength', 'Panel length (m)', 0.001],
       ['panelWidth', 'Panel width (m)', 0.001],
       ['setback', 'Gap from roof edges (m)', 0.05],
+      ['obstacleGap', 'Gap round obstacle areas (m)', 0.05],
       ['minPanels', 'Smallest group in a Google zone', 1],
       ['tidy', 'Layout style', 'tidy']
     ]],
