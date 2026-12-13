@@ -109,6 +109,9 @@ public class MainActivity extends Activity {
     private final Map<String, Object> shapes = new HashMap<>();
     private long lastMoveEvent;
     private volatile String insetsJson = "{}";
+    // Set by the page while corners are being placed: press and hold on the map shows a magnifier.
+    private volatile boolean holdMode;
+    private long holdId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -127,6 +130,10 @@ public class MainActivity extends Activity {
 
         try {
             root = new TouchRouter(this);
+            root.hold = new TouchRouter.HoldListener() {
+                @Override public boolean holdEnabled() { return holdMode && gmap != null; }
+                @Override public void onHold(int phase, float x, float y) { mapHold(phase, x, y); }
+            };
             root.setBackgroundColor(0xFF0B0F1A);
 
             if (BuildConfig.MAPS_API_KEY.length() > 0) {
@@ -430,6 +437,47 @@ public class MainActivity extends Activity {
             return o.toString();
         } catch (Exception e) {
             return "{}";
+        }
+    }
+
+    /* Press and hold while placing corners: tell the page where the finger is (screen and map position),
+       and send it a picture of the map at the start so it can show a magnifier. */
+    private void mapHold(int phase, float x, float y) {
+        if (gmap == null) return;
+        float d = getResources().getDisplayMetrics().density;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("phase", phase);
+            o.put("x", x / d);
+            o.put("y", y / d);
+            LatLng p = gmap.getProjection().fromScreenLocation(new android.graphics.Point(Math.round(x), Math.round(y)));
+            if (p != null) { o.put("lat", p.latitude); o.put("lng", p.longitude); }
+            emit("hold", o.toString());
+        } catch (Throwable t) {
+            Log.w(TAG, "hold", t);
+        }
+        if (phase != TouchRouter.HOLD_START) return;
+        final long id = ++holdId;
+        try {
+            gmap.snapshot(bitmap -> {
+                if (bitmap == null || id != holdId) return;
+                executor.execute(() -> {
+                    try {
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out);
+                        JSONObject o = new JSONObject();
+                        o.put("w", bitmap.getWidth() / d);
+                        o.put("h", bitmap.getHeight() / d);
+                        o.put("src", "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP));
+                        final String json = o.toString();
+                        runOnUiThread(() -> { if (id == holdId) emit("holdsnap", json); });
+                    } catch (Throwable t) {
+                        Log.w(TAG, "hold snapshot", t);
+                    }
+                });
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "hold snapshot", t);
         }
     }
 
@@ -1093,13 +1141,13 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean isStore() {
-            return BuildConfig.STORE;
+        public void setHoldMode(boolean on) {
+            holdMode = on;
         }
 
         @JavascriptInterface
-        public String solarProxy() {
-            return BuildConfig.SOLAR_PROXY;
+        public boolean isStore() {
+            return BuildConfig.STORE;
         }
 
         @JavascriptInterface

@@ -63,7 +63,20 @@
 
   /* ------------------------------------------------------------------ state */
 
-  var settings = loadSettings();
+  /* Two levels. Standard: typical UK figures (Ofgem typical use and price cap, MCS install prices, a 440 W
+     panel), only the design and the battery choice are the user's. Advanced: the user's own figures
+     (energy use, car, heat pump, tariff, costs, panels), kept separately so switching back and forth loses nothing. */
+  var level = getPref('level') || (getPref('settings') ? 'advanced' : 'standard');
+  var STANDARD_KEEP = ['batteryKwh'];
+  function standardSettings() {
+    var s = Object.assign({}, S.DEFAULTS), saved = {};
+    try { saved = JSON.parse(getPref('settingsStd') || '{}') || {}; } catch (e) { saved = {}; }
+    STANDARD_KEEP.forEach(function (k) { if (saved[k] != null) s[k] = saved[k]; });
+    s.v = 2;
+    return s;
+  }
+  function advancedLevel() { return level === 'advanced'; }
+  var settings = advancedLevel() ? loadSettings() : standardSettings();
   var map = null, mapsReady = false, gm = null, mapTimer = null, maxImageryZoom = 20, tilesOk = false, tileTimer = null;
   var state = {
     mode: 'idle',         // idle | picked | loading | drawing | face | results
@@ -92,7 +105,12 @@
     s.v = 2;
     return s;
   }
-  function saveSettings() { setPref('settings', JSON.stringify(settings)); }
+  function saveSettings() {
+    if (advancedLevel()) { setPref('settings', JSON.stringify(settings)); return; }
+    var keep = {};
+    STANDARD_KEEP.forEach(function (k) { keep[k] = settings[k]; });
+    setPref('settingsStd', JSON.stringify(keep));
+  }
 
   /* ------------------------------------------------------------------ helpers */
 
@@ -425,10 +443,9 @@
 
   /* ------------------------------------------------------------------ map taps */
 
-  var CROSS_TIP = 'Move the map so the crosshair sits on the corner, then tap Add corner';
+  var CROSS_TIP = 'Tap the corner on the map (press and hold for a magnifier), or put the crosshair on it and tap Add corner';
   function onMapTap(p) {
-    if (state.mode === 'drawing' && state.drawTarget === 'adjust') { adjustTap(p); return; }
-    if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
+    if (state.mode === 'drawing') { placeAt(p, false); return; }
     if (state.mode === 'loading') return;
     if (state.mode === 'align') { toast('Use the arrows to move the outlines'); return; }
     if (state.mode === 'face' || state.mode === 'results') {
@@ -450,11 +467,9 @@
     sheet(
       '<h2>Check this roof</h2>' +
       '<p class="muted small" id="pickAddr">' + (label ? esc(label) : 'Finding the address… (' + fmt(p.lat, 5) + ', ' + fmt(p.lng, 5) + ')') + '</p>' +
-      '<button class="btn primary block" id="goGoogle">Analyse with Google satellite data</button>' +
-      '<div class="row"><button class="btn grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
-      '<p class="muted small" style="margin-top:10px">Google measures each slope of the roof, its pitch and shading from 3D imagery. Or draw each slope yourself, on the satellite map or on a photo of the roof from the street or garden; either way the zone is placed on both, so you see the panels on the map and on your photo.</p>'
+      '<div class="row"><button class="btn primary grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
+      '<p class="muted small" style="margin-top:10px">Draw each slope of the roof, on the satellite map or on a photo of the roof from the street or garden. Either way the zone is placed on both, so you see the panels on the map and on your photo.</p>'
     );
-    on('goGoogle', 'click', analyseGoogle);
     on('goManual', 'click', startTrace);
     on('goPhoto', 'click', startFromPhoto);
   }
@@ -479,84 +494,6 @@
     clearLayer('pick'); clearLayer('draw'); clearLayer('faces'); clearLayer('clip');
     state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0;
     state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face'; state.paidPlace = null;
-  }
-
-  /* ------------------------------------------------------------------ Google Solar API */
-
-  /* The app's own server, when the build has one: it holds the Google key and keeps to the monthly limit. */
-  function solarProxy() {
-    try { return (native && native.solarProxy && native.solarProxy()) || ''; } catch (e) { return ''; }
-  }
-  function solarUrl(p, quality, expanded) {
-    var proxy = solarProxy();
-    return (proxy ? proxy.replace(/\/+$/, '') : 'https://solar.googleapis.com') +
-      '/v1/buildingInsights:findClosest?location.latitude=' + p.lat.toFixed(7) +
-      '&location.longitude=' + p.lng.toFixed(7) + '&requiredQuality=' + quality +
-      (expanded ? '&experiments=EXPANDED_COVERAGE' : '') + (proxy ? '' : '&key=' + encodeURIComponent(apiKey()));
-  }
-
-  /* Google roof readings are capped (10,000 a month for the whole app, and a daily cap per connection). */
-  function limitReached(json) {
-    state.mode = 'picked';
-    var e = (json && json.error) || {}, mine = e.status === 'LIMIT_REACHED';
-    var when = e.resetsOn ? niceDate(e.resetsOn) : '';
-    var msg = mine && e.reason === 'month'
-      ? 'This month\'s Google roof readings have all been used. They start again on ' + (when || 'the 1st of next month') + '.'
-      : mine && e.reason === 'ip'
-        ? 'You have reached today\'s limit of Google roof readings. It resets ' + (when ? 'on ' + when : 'tomorrow') + '.'
-        : 'Google roof readings are paused for now. Please try again later.';
-    sheet('<h2>Temporary limit reached</h2>' +
-      '<div class="notice warn">' + msg + '</div>' +
-      '<p class="muted small" style="margin-top:10px">Meanwhile, draw the roof yourself, on the satellite map or on a photo of the roof. It gives the same results.</p>' +
-      '<div class="row"><button class="btn grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
-      '<button class="btn block ghost" id="newSearch">New search</button>');
-    on('goManual', 'click', startTrace);
-    on('goPhoto', 'click', startFromPhoto);
-    on('newSearch', 'click', newSearch);
-  }
-
-  function analyseGoogle() {
-    state.mode = 'loading';
-    sheet('<div class="row"><div class="spinner"></div><div><b>Reading the roof…</b><div class="muted small">Asking the Google Solar API</div></div></div>');
-    var p = state.pick;
-    httpGet(solarUrl(p, 'MEDIUM', false)).then(function (r) {
-      if (r.status === 404) return httpGet(solarUrl(p, 'BASE', true));
-      return r;
-    }).then(function (r) {
-      if (r.status === 429) { limitReached(r.json); return; }
-      if (r.status === 200 && r.json && r.json.solarPotential) {
-        var model = S.parseBuildingInsights(r.json);
-        if (!model.panels.length) { googleProblem('Google found the building but no space for panels on its roof.'); return; }
-        state.google = model;
-        state.source = 'google';
-        clearLayer('pick');
-        state.faces = S.googleFaces(model, settings).map(prepFace);
-        var usedSaved = applySavedShift(model.center || state.pick);
-        relayoutAll();
-        lookUpMaxZoom(model.center || state.pick);
-        state.n = recommendedN();
-        showResults({ collapse: true });
-        setTimeout(fitRoof, 280);
-        toast(usedSaved ? 'Lined up with the photo using your last adjustment nearby.'
-          : 'If the outlines sit off the roof, use "Line up with the photo".', 6000);
-        fetchPvgisForCurrent();
-        return;
-      }
-      if (r.status === 404) { googleProblem('Google has no roof data for this building yet.'); return; }
-      var msg = (r.json && r.json.error && r.json.error.message) || ('HTTP ' + r.status);
-      if (r.status === 403) msg = 'Google refused the request: ' + msg + ' Check that the Solar API is enabled for your key.';
-      googleProblem(msg);
-    }).catch(function (e) { googleProblem('Could not reach Google: ' + e.message); });
-  }
-
-  function googleProblem(msg) {
-    state.mode = 'picked';
-    sheet('<h2>No Google data</h2><div class="notice warn">' + esc(msg) + '</div>' +
-      '<div class="row"><button class="btn primary grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
-      '<button class="btn block ghost" id="goBack">Pick another house</button>');
-    on('goManual', 'click', startTrace);
-    on('goPhoto', 'click', startFromPhoto);
-    on('goBack', 'click', function () { resetAnalysis(); state.mode = 'idle'; hideSheet(); });
   }
 
   /* Highest zoom with satellite imagery here (often 20 or 21 in UK towns). */
@@ -819,7 +756,91 @@
   function showCross(on) {
     var c = $('cross');
     if (c) c.hidden = !on;
-    if (!on) updateRubber();
+    setHoldMode(on);
+    if (!on) { hideLoupe(); updateRubber(); }
+  }
+
+  /* ---- Placing with a finger, as well as with the crosshair: tap the map to place a corner there;
+     press and hold for a magnifier that follows the finger, and the corner goes where it is lifted. ---- */
+  var holdPt = null, loupeSnap = null, loupeAt = null;
+  var LOUPE = 140, LOUPE_ZOOM = 2.5;
+  function setHoldMode(on) {
+    try { if (native && native.setHoldMode) native.setHoldMode(!!on); } catch (e) { /* ignore */ }
+  }
+  function loupeEl() {
+    var el = $('loupe');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'loupe';
+      el.hidden = true;
+      el.innerHTML = '<div class="img"></div><svg viewBox="0 0 140 140"><circle cx="70" cy="70" r="10"/>' +
+        '<path d="M70 34V58M70 82V106M34 70H58M82 70H106"/></svg>';
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+  function drawLoupe() {
+    var d = loupeAt;
+    if (!d) return;
+    var el = loupeEl();
+    el.hidden = false;
+    var left = Math.max(6, Math.min(window.innerWidth - LOUPE - 6, d.x - LOUPE / 2));
+    var top = d.y - LOUPE - 56;   // above the finger, or below it near the top of the screen
+    if (top < 64) top = d.y + 56;
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    var img = el.firstChild;
+    if (loupeSnap && loupeSnap.src) {
+      img.style.backgroundImage = 'url(' + loupeSnap.src + ')';
+      img.style.backgroundSize = (loupeSnap.w * LOUPE_ZOOM) + 'px ' + (loupeSnap.h * LOUPE_ZOOM) + 'px';
+      img.style.backgroundPosition = (LOUPE / 2 - d.x * LOUPE_ZOOM) + 'px ' + (LOUPE / 2 - d.y * LOUPE_ZOOM) + 'px';
+    } else img.style.backgroundImage = 'none';
+    el.classList.toggle('snap', !!(holdPt && state.drawTarget !== 'dot' && (state.drawTarget === 'adjust' ? adjustSnap(holdPt).snap : snapped(holdPt).snap)));
+  }
+  function hideLoupe() {
+    var el = $('loupe');
+    if (el) el.hidden = true;
+    loupeAt = null;
+  }
+  function holdEvent(type, d) {
+    if (type === 'holdsnap') { loupeSnap = d; if (loupeAt) drawLoupe(); return; }
+    if (state.mode !== 'drawing') { hideLoupe(); holdPt = null; return; }
+    var p = d.lat != null ? { lat: d.lat, lng: d.lng } : null;
+    if (d.phase === 0 || d.phase === 1) {
+      if (d.phase === 0) loupeSnap = null;
+      loupeAt = d;
+      holdPt = p;
+      drawLoupe();
+      updateRubber();
+      return;
+    }
+    hideLoupe();
+    if (d.phase === 2 && p) placeAt(p, true);
+    holdPt = null;
+    updateRubber();
+  }
+  if (window.NativeMaps) window.NativeMaps.onHold = holdEvent;
+
+  /* A corner (or dot) placed by finger, at p. */
+  function placeAt(p, viaHold) {
+    if (state.mode !== 'drawing') return;
+    if (state.drawTarget === 'adjust') {
+      if (!adjust) return;
+      if (!viaHold) {
+        // tapping right next to another corner picks it
+        var pr = S.projection(p.lat, p.lng), near = -1, nd = 1.5;
+        adjust.f.points.forEach(function (q, i) {
+          var v = pr.toXY(q), dist = Math.sqrt(v.x * v.x + v.y * v.y);
+          if (dist < nd) { nd = dist; near = i; }
+        });
+        if (near >= 0 && near !== adjust.sel) { selectCorner(near); return; }
+      }
+      if (adjust.sel >= 0) { map.setCenter(p); updateAdjust(); return; }   // the picked corner follows the crosshair
+      adjustTap(p);
+      return;
+    }
+    if (state.drawTarget === 'dot') { placeDotAt(p); return; }
+    addCorner(p);
   }
 
   function crossPoint() {
@@ -853,24 +874,24 @@
     }
     var pts = state.drawPts;
     if (!drawing || !pts.length) { rubber.setMap(null); rubberClose.setMap(null); if (!drawing) return; }
-    var s = snapped(crossPoint());
+    var s = snapped(holdPt || crossPoint());
     var c = $('cross');
-    if (c) c.classList.toggle('snap', s.snap);
+    if (c) c.classList.toggle('snap', s.snap && !holdPt);
     if (!pts.length) return;
     rubber.setPath([pts[pts.length - 1], s.p]);
     rubber.setMap(map);
     if (pts.length >= 2) { rubberClose.setPath([s.p, pts[0]]); rubberClose.setMap(map); } else rubberClose.setMap(null);
   }
 
-  function addCorner() {
-    var s = snapped(crossPoint()), pts = state.drawPts;
+  function addCorner(at) {
+    var s = snapped(at && at.lat != null ? at : crossPoint()), pts = state.drawPts;
     if (s.isFirst && pts.length >= 3 && state.drawTarget !== 'match') {   // back on the first corner: the zone is closed
       finishDrawing();
       return;
     }
     if (pts.length) {
       var last = pts[pts.length - 1], d = S.projection(last.lat, last.lng).toXY(s.p);
-      if (Math.sqrt(d.x * d.x + d.y * d.y) < 0.1) { toast('Move the map to the next corner first'); return; }
+      if (Math.sqrt(d.x * d.x + d.y * d.y) < 0.1) { toast('That is the corner you just placed: go to the next one'); return; }
     }
     pts.push(s.p);
     if (s.snap) toast('Snapped to an existing corner', 1500);
@@ -908,8 +929,8 @@
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
       '<button class="btn grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
       '</div>' +
-      '<p class="muted small" style="margin-top:8px">Pinch to zoom in close. The crosshair turns green when it will snap to a corner you already drew.</p>');
-    on('addCorner', 'click', addCorner);
+      '<p class="muted small" style="margin-top:8px"><b>Tap a corner on the map</b> to place it, or <b>press and hold</b> for a magnifier and lift your finger on the exact spot. Or use the crosshair and Add corner. Pinch to zoom in close; green means it will snap to a corner you already drew.</p>');
+    on('addCorner', 'click', function () { addCorner(); });
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
     on('done', 'click', finishDrawing);
     on('cancel', 'click', cancelDraw);
@@ -995,7 +1016,7 @@
     var dots = (f.obstacles || []).filter(function (o) { return o.type === 'dot'; }).length;
     sheet(
       '<div class="row"><h2 class="grow" style="margin:0">Mark a dot</h2><span class="muted small">zone ' + (state.editing + 1) + (dots ? ' · ' + plural(dots, 'dot') : '') + '</span></div>' +
-      '<p class="small" style="margin:6px 0 10px">Move the map so the crosshair is on the <span class="hl">vent pipe, flue or aerial</span>, choose how much room it needs and tap Place dot. Panels stay outside the circle.</p>' +
+      '<p class="small" style="margin:6px 0 10px">Choose how much room the <span class="hl">vent pipe, flue or aerial</span> needs, then tap it on the map (press and hold for a magnifier), or put the crosshair on it and tap Place dot. Panels stay outside the circle.</p>' +
       '<div class="chips">' + DOT_SIZES.map(function (d) {
         return '<button class="chip' + (Math.abs(state.dotRadius - d[0]) < 0.001 ? ' on' : '') + '" data-dot="' + d[0] + '">' + d[1] + '</button>';
       }).join('') + '</div>' +
@@ -1006,15 +1027,19 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-dot]'), function (b) {
       b.addEventListener('click', function () { state.dotRadius = +b.getAttribute('data-dot'); renderDotSheet(); });
     });
-    on('placeDot', 'click', function () {
-      var before = f.layout ? f.layout.count : 0;
-      (f.obstacles = f.obstacles || []).push({ type: 'dot', point: crossPoint(), radius: state.dotRadius });
-      relayoutAll();
-      renderDotSheet();
-      var lost = before - (f.layout ? f.layout.count : 0);
-      toast(lost > 0 ? 'Dot placed: ' + plural(lost, 'panel') + ' fewer' : 'Dot placed: no panels lost', 2500);
-    });
+    on('placeDot', 'click', function () { placeDotAt(crossPoint()); });
     on('dotDone', 'click', function () { state.drawTarget = 'face'; showFaceEditor(); });
+  }
+
+  function placeDotAt(p) {
+    var f = state.faces[state.editing];
+    if (!f) return;
+    var before = f.layout ? f.layout.count : 0;
+    (f.obstacles = f.obstacles || []).push({ type: 'dot', point: { lat: p.lat, lng: p.lng }, radius: state.dotRadius });
+    relayoutAll();
+    renderDotSheet();
+    var lost = before - (f.layout ? f.layout.count : 0);
+    toast(lost > 0 ? 'Dot placed: ' + plural(lost, 'panel') + ' fewer' : 'Dot placed: no panels lost', 2500);
   }
 
   function onObstacleTap(f, oi) {
@@ -1142,7 +1167,7 @@
   /* While a corner is picked it follows the crosshair. */
   function updateAdjust() {
     if (!adjust || adjust.sel < 0) return;
-    var s = adjustSnap(crossPoint());
+    var s = adjustSnap(holdPt || crossPoint());
     adjust.f.points[adjust.sel] = s.p;
     var c = $('cross');
     if (c) c.classList.toggle('snap', s.snap);
@@ -1539,7 +1564,8 @@
         (o.car ? ', ' + fmt(o.car.kwh, 1) + ' kWh with the car (' + money(o.car.cost) + ')' : '') +
         (o.max ? ', and at most ' + fmt(o.max.kwh, 1) + ' kWh, the most the panels can fill on a sunny day' : '') + '.' : '');
     }
-    var usage = [['Home', fmt(fin.houseUse) + ' kWh a year']];
+    var usage = [['Figures', advancedLevel() ? 'Advanced: your own energy use, tariff and costs' : 'Standard: a typical UK home and typical prices']];
+    usage.push(['Home', fmt(fin.houseUse) + ' kWh a year']);
     usage.push(['Car charging', s.car ? fmt(fin.carUse) + ' kWh a year · ' + fmt(s.carKwh, 1) + ' kWh x ' + s.carCharges + ' a week, ' + hhmm(s.carStart) + ' to ' + hhmm(s.carEnd) + (s.carSolar ? ', follows spare solar' : '') : 'none']);
     if (fin.car) usage.push(['Car charging comes from', fmt(fin.car.solar / fin.car.total * 100) + '% solar, ' + fmt(fin.car.battery / fin.car.total * 100) + '% battery, ' + fmt((fin.car.gridDay + fin.car.gridNight) / fin.car.total * 100) + '% grid']);
     usage.push(['Heat pump', s.heatPump ? fmt(fin.heatPumpUse) + ' kWh a year' : 'none']);
@@ -1621,7 +1647,7 @@
       (n >= 4 && n < total ? '<button class="btn grow" id="fillRest">Place the rest from the photo</button>' : '') +
       '</div>' +
       '<p class="muted small" style="margin-top:8px">Pinch to zoom in close. Once 4 corners are on the map, the app can place any others from the photo.</p>');
-    on('addCorner', 'click', addCorner);
+    on('addCorner', 'click', function () { addCorner(); });
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
     on('cancel', 'click', cancelDraw);
     on('fillRest', 'click', fillRestFromPhoto);
@@ -1728,8 +1754,7 @@
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
       '<button class="btn block" id="adjust" style="margin-top:10px">Adjust the zone: move, add or delete corners</button>' +
-      orientChoice(f) +
-      layoutChoice(f) +
+      (advancedLevel() ? orientChoice(f) + layoutChoice(f) : '') +
       shapeSection(f) +
       obstacleSection(f) +
       '<h3>Faces towards (slopes down to)</h3>' +
@@ -1815,15 +1840,15 @@
   var ORIENTS = [[1, 'Portrait', 'Portrait (upright) only'], [2, 'Landscape', 'Landscape (on its side) only'], [0, 'Mix', 'Mix: best fit']];
 
   function zoneGap(f) { return f.setback != null ? f.setback : settings.setback; }
-  function zoneOrient(f) { return f.orient != null ? f.orient : (+settings.orient || 0); }
+  function zoneOrient(f) { return f.orient != null && advancedLevel() ? f.orient : (+settings.orient || 0); }
   function zoneTidy(f) { return f.tidy != null ? f.tidy : settings.tidy; }
 
   /* Layout options for one zone: its own edge gap and layout style override the settings. */
   function zoneOpts(f, base) {
     var o = Object.assign({}, base || settings, { clip: state.clip });
     if (f.setback != null) o.setback = f.setback;
-    if (f.tidy != null) o.tidy = f.tidy;
-    if (f.orient != null) o.orient = f.orient;
+    if (f.tidy != null && advancedLevel()) o.tidy = f.tidy;
+    if (f.orient != null && advancedLevel()) o.orient = f.orient;
     return o;
   }
 
@@ -2076,8 +2101,8 @@
       '<p class="muted small">% = sunlight this direction and pitch gets compared with the best possible (south, about ' +
       S.bestOrientation(pl.faces[0].lat, settings.systemLoss).tilt + '°) at this location.</p>' +
 
-      usageCard(fin) +
-      carCard(fin, gen, kwp, mo) +
+      levelSwitch() +
+      (advancedLevel() ? usageCard(fin) + carCard(fin, gen, kwp, mo) : standardCard(fin)) +
       '<h3>Month by month</h3>' + monthlyChart(fin.monthly) +
 
       '<h3>Money</h3><div class="card">' +
@@ -2090,11 +2115,11 @@
       line('CO₂ avoided', fmt(fin.generation * co2Factor / 1000, 1) + ' t a year') +
       '</div>' +
       '<p class="muted small">Electricity ' + settings.importPrice + 'p' + (settings.offPeak ? ' (night ' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + ')' : '') + ', export ' + settings.exportPrice + 'p, ' +
-      money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. <span class="a" id="editAssump">Change</span></p>' +
+      money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. ' + (advancedLevel() ? '<span class="a" id="editAssump">Change</span>' : 'Standard figures.') + '</p>' +
 
       batteryCard(gen, kwp, mo) +
 
-      '<h3>Three estimates, kWh a year</h3><div class="card">' +
+      '<h3>Estimates, kWh a year</h3><div class="card">' +
       (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for drawn zones</span>') : '') +
       line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">offline</span>')) +
       line('Built-in sun model<div class="muted small">hourly sun path, no shading</div>', fmt(S.sum(genB))) +
@@ -2146,6 +2171,9 @@
       });
     });
     on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
+    Array.prototype.forEach.call(document.querySelectorAll('#sheet [data-level]'), function (b) {
+      b.addEventListener('click', function () { setLevel(b.getAttribute('data-level')); });
+    });
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
     state.lastSum = { n: n, kwp: kwp, fin: fin };
     state.reportData = { n: n, kwp: kwp, fin: fin, faceRows: faceRows, method: method, mo: mo, gen: gen, co2Factor: co2Factor };
@@ -2192,6 +2220,26 @@
         : settings.importPrice + 'p all day') +
       line('Total a year', fmt(fin.totalUse) + ' kWh') +
       '</div><button class="btn block ghost" id="usageBtn" style="margin-top:8px">Change your energy use (car, heat pump, night rate)</button>';
+  }
+
+  /* Standard or Advanced, right in the results. */
+  function levelSwitch() {
+    var adv = advancedLevel();
+    return '<h3>Level of detail</h3><div class="seg" style="margin-bottom:6px"><button data-level="standard"' + (adv ? '' : ' class="on"') + '>Standard</button>' +
+      '<button data-level="advanced"' + (adv ? ' class="on"' : '') + '>Advanced</button></div>' +
+      '<p class="muted small" style="margin-top:0">' + (adv
+        ? 'Advanced: your own energy use, car, heat pump, tariff, costs and panels.'
+        : 'Standard: a typical UK home and today\'s typical prices. Switch to Advanced to enter your own.') + '</p>';
+  }
+
+  /* The figures Standard uses, in place of the energy-use and car cards. */
+  function standardCard(fin) {
+    return '<h3>Typical UK home</h3><div class="card">' +
+      line('Electricity use', fmt(settings.annualUse) + ' kWh a year<div class="muted small">Ofgem typical household</div>') +
+      line('Electricity price', settings.importPrice + 'p per kWh<div class="muted small">Ofgem price cap, all day</div>') +
+      line('Export payment', settings.exportPrice + 'p per kWh') +
+      line('Panels', settings.panelWatts + ' W each<div class="muted small">' + fmt(settings.panelLength, 2) + ' × ' + fmt(settings.panelWidth, 2) + ' m</div>') +
+      '</div><button class="btn block ghost" data-level="advanced" style="margin-top:8px">Use my own figures (Advanced)</button>';
   }
 
   /* Where the car's charging comes from: the panels directly, the home battery or the grid. */
@@ -2257,13 +2305,13 @@
         ' day after running the house. A bigger battery would never be filled by the panels.' +
         (o.max && o.max.kwh >= 40 ? ' Shown at 40 kWh, about the largest home batteries; the panels could fill more.' : '')
     }[choice];
-    var html = '<h3>Battery</h3>' + tariffBox() +
-      '<div class="tiles">' + tile('home', 'Home use', o.home) + tile('car', 'Home + car', o.car) + tile('max', 'Max capacity', o.max) + '</div>' +
+    var html = '<h3>Battery</h3>' + (advancedLevel() ? tariffBox() : '') +
+      '<div class="tiles">' + tile('home', 'Home use', o.home) + (advancedLevel() ? tile('car', 'Home + car', o.car) : '') + tile('max', 'Max capacity', o.max) + '</div>' +
       '<p class="muted small" style="margin-top:0">' + why + '</p>';
     if (!b) return html;
     if (b.gain < 0) {
       html += '<div class="notice warn" style="margin-bottom:8px">At these prices this battery does not pay for itself within ' + settings.years + ' years' +
-        (settings.offPeak ? '' : '; a night-rate tariff makes batteries earn more') + '.</div>';
+        (settings.offPeak || !advancedLevel() ? '' : '; a night-rate tariff makes batteries earn more') + '.</div>';
     }
     html += '<div class="card">' +
       line('Battery cost<div class="muted small">installed with the panels</div>', money(b.cost)) +
@@ -2377,7 +2425,7 @@
       '<p>Find out how many solar panels fit on your roof, what they could produce and what they could save you.</p>' +
       '<div class="card" style="padding:8px 12px">' +
       '<p style="margin:6px 0"><b>1.</b> Tap your house on the map, or search for the address.</p>' +
-      '<p style="margin:6px 0"><b>2.</b> Let Google measure the roof, or draw it yourself on the map or on a photo.</p>' +
+      '<p style="margin:6px 0"><b>2.</b> Draw each slope of the roof, on the satellite map or on a photo of it.</p>' +
       '<p style="margin:6px 0"><b>3.</b> See the panels, output, savings, payback and battery options, and save a PDF report.</p>' +
       '</div>' +
       (freePeriod()
@@ -2387,6 +2435,9 @@
         : '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + priceTag('result') +
           ' and the PDF report ' + priceTag('report') + ', or ' + priceTag('bundle') + ' for both (20% off).' +
           (launchOn() ? ' <b>' + launchNote() + '</b>' : '') + '</div>') +
+      '<h3>Level of detail</h3>' +
+      '<div class="seg"><button data-wlevel="standard"' + (advancedLevel() ? '' : ' class="on"') + '>Standard</button><button data-wlevel="advanced"' + (advancedLevel() ? ' class="on"' : '') + '>Advanced</button></div>' +
+      '<p class="muted small" id="wLevelText"></p>' +
       '<h3>Disclaimer</h3>' +
       '<div class="notice warn" id="welcomeDisc">' + esc(S.DISCLAIMER) + '</div>' +
       '<label class="f" style="display:flex;gap:10px;align-items:center;margin-top:14px"><input type="checkbox" id="welcomeHide" style="width:auto"' + (hidden ? ' checked' : '') + '>' +
@@ -2395,6 +2446,16 @@
       '<p class="muted small" style="text-align:center;margin-top:10px"><span class="a" id="welcomePrivacy">Privacy policy</span></p>';
     $('overlay').scrollTop = 0;
     on('welcomePrivacy', 'click', function () { openLink(PRIVACY_URL); });
+    function levelText() {
+      $('wLevelText').textContent = advancedLevel()
+        ? 'Advanced: you enter your own energy use, car charging, heat pump, tariff, costs and panel details.'
+        : 'Standard: quick, with a typical UK home and typical prices. You can switch to Advanced at any time.';
+      Array.prototype.forEach.call(document.querySelectorAll('[data-wlevel]'), function (x) { x.classList.toggle('on', x.getAttribute('data-wlevel') === level); });
+    }
+    levelText();
+    Array.prototype.forEach.call(document.querySelectorAll('[data-wlevel]'), function (b) {
+      b.addEventListener('click', function () { if (b.getAttribute('data-wlevel') !== level) setLevel(b.getAttribute('data-wlevel')); levelText(); });
+    });
     on('welcomeOk', 'click', function () {
       setPref('welcomeHide', $('welcomeHide').checked ? '1' : '0');
       $('overlay').hidden = true;
@@ -2606,9 +2667,13 @@
   function showSettings() {
     $('overlay').hidden = false;
     var key = apiKey();
+    var adv = advancedLevel();
     var html = '<div class="row" style="gap:12px;align-items:center">' + logo(40) + '<div class="grow"><div class="muted small">My Solar Project</div><h2 style="margin:2px 0 0">Settings</h2></div><button class="btn" id="setClose">Close</button></div>' +
-      '<button class="btn block" id="setUsage" style="margin-top:10px">Your energy use: home, car, heat pump, prices</button>';
-    FIELDS.forEach(function (g) {
+      '<h3>Level of detail</h3><div class="seg"><button data-slevel="standard"' + (adv ? '' : ' class="on"') + '>Standard</button><button data-slevel="advanced"' + (adv ? ' class="on"' : '') + '>Advanced</button></div>' +
+      '<p class="muted small">' + (adv ? 'Advanced: the figures below are your own. Standard uses typical UK figures instead, and keeps yours for when you come back.'
+        : 'Standard uses typical UK figures (below). Choose Advanced to enter your own energy use, car, heat pump, tariff, costs and panels.') + '</p>' +
+      (adv ? '<button class="btn block" id="setUsage" style="margin-top:10px">Your energy use: home, car, heat pump, prices</button>' : '');
+    if (adv) FIELDS.forEach(function (g) {
       html += '<h3>' + g[0] + '</h3><div class="grid2">';
       g[1].forEach(function (f) {
         if (f[2] === 'tidy') {
@@ -2633,8 +2698,8 @@
     html += purchasesSummary() +
       '<button class="btn block" id="setAbout" style="margin-top:8px">About and disclaimer</button>';
     html += '<p class="muted small">Defaults: Ofgem price cap for Jan–Mar 2027 (32.69p), a typical no-strings export rate (13p), Ofgem typical use (2,700 kWh) and 2026 MCS install prices (about £1,600 per kWp for a 4 kWp system). Battery: £900 + £420 per kWh installed with the panels (about £3,000 for 5 kWh), replaced after 12 years at 60% of today\'s price.</p>' +
-      '<button class="btn primary block" id="setSave">Save</button>' +
-      '<button class="btn block ghost" id="setReset">Reset to defaults</button>' +
+      (adv ? '<button class="btn primary block" id="setSave">Save</button>' +
+      '<button class="btn block ghost" id="setReset">Reset to defaults</button>' : '') +
       '<h3>Google API key</h3><p class="key muted">' + (key ? esc(key.slice(0, 6)) + '…' + esc(key.slice(-4)) : 'not set') + '</p>' +
       '<button class="btn block" id="setKey">Change API key</button>' +
       '<h3>Map check</h3><div class="diag">' + esc(diagnostics()) + '</div>' +
@@ -2645,6 +2710,9 @@
     on('setUpdate', 'click', function () { native.checkUpdate(); });
     on('setPrivacy', 'click', function () { openLink(PRIVACY_URL); });
     on('setAbout', 'click', showWelcome);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-slevel]'), function (b) {
+      b.addEventListener('click', function () { if (b.getAttribute('data-slevel') !== level) setLevel(b.getAttribute('data-slevel')); });
+    });
     on('setPreviewPaid', 'change', function () {
       setPref('previewPaid', $('setPreviewPaid').checked ? '1' : '0');
       state.paidPlace = null;
@@ -2767,8 +2835,20 @@
     });
   }
 
-  function closeSettings(changed) {
-    $('overlay').hidden = true;
+  /* Switch between Standard and Advanced, and redo the figures. */
+  function setLevel(l) {
+    if (l !== 'standard' && l !== 'advanced') return;
+    level = l;
+    setPref('level', l);
+    settings = advancedLevel() ? loadSettings() : standardSettings();
+    if (state.batteryChoice === 'car' && !advancedLevel()) state.batteryChoice = null;
+    toast(advancedLevel() ? 'Advanced: your own figures' : 'Standard: typical UK figures');
+    if (!$('overlay').hidden && $('setClose')) { showSettings(); }
+    closeSettings(true, true);
+  }
+
+  function closeSettings(changed, keepOverlay) {
+    if (!keepOverlay) $('overlay').hidden = true;
     if (!changed) return;
     yieldCache = {};
     if (state.faces.length) relayoutAll();

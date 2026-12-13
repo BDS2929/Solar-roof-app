@@ -5,7 +5,6 @@
 An Android app that checks how many solar panels fit on a roof, how well they would perform given the roof's orientation and pitch, and what they would cost and save.
 
 - **Search** an address or postcode, or tap a house on the satellite map.
-- **Analyse with Google satellite data**: the Google Solar API measures each roof face (pitch, direction, shading from 3D imagery) and places panels.
 - **Draw the zones myself**: works on any house, even where Google has no data. A crosshair sits in the middle of the map: move the map until it is exactly on a corner and tap **Add corner** (your finger never covers the point). Start with the two ends of the gutter, so the app knows which way the zone faces, then go round the zone; adding the first corner again closes it. Corners snap to corners you already drew, so neighbouring zones share their edges exactly.
 - **Obstacles**: in a zone, mark a roof window, chimney or dormer as an area (corner by corner with the crosshair) or a vent pipe, flue or aerial as a dot (small, medium or large clear circle). Panels keep clear of them; tap one on the map to remove it.
 - **Address and PDF report**: the tapped house's address is looked up with the phone's own geocoder (free). "Create a PDF report" makes a 2-page A4 report in the app (no outside service): address, prepared for, key figures, the roof from above (a picture from the built-in map, or a plan drawing), the design on your photo, each zone, month-by-month output against use, money, battery, energy use, how it was worked out, your notes and an "estimate, not a quotation" note. Saved in Downloads/My Solar Project; open or share it from the app.
@@ -22,7 +21,8 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 - **Panel orientation**: portrait (upright) only, landscape (on its side) only, or a mix. Set the default in Settings, or choose per zone; the zone screen shows how many panels each option fits. Mix picks the better orientation and, with the Most panels layout on a zone you drew, can combine rows of both.
 - **Welcome and disclaimer**: a welcome screen when the app opens explains the steps and shows the disclaimer (provided in good faith; not responsible for the outcome or the accuracy of the information; not a quotation). Tick "Don't show this again" to skip it; Settings > About and disclaimer shows it again. The same disclaimer is in every PDF report.
 - **Free until 31 January 2027, then paid**: until 31 January 2027 everything is free, PDF report included, and roofs opened then stay unlocked. From 1 February 2027 the first roof's results are free (without the PDF report); after that a roof costs £1 for the results and £1 for the PDF report, or £1.60 for both (20% off). Launch offer: 50% off everything (50p, 50p, 80p) until 30 March 2027, with the full price shown struck through; the full prices apply automatically from 31 March. A roof stays unlocked (within 15 m) however often the design changes. This GitHub version is the development test version: purchases are free test purchases, and Settings can preview the paid version and reset them. Google Play Billing replaces them in the Play Store version.
-- **Monthly limit on Google roof readings**: the small server in `server/` (a Cloudflare Worker on the free plan) holds the Google key and allows at most 10,000 Google roof readings a month for the whole app (Google's free allowance), and 50 a day per connection. When the limit is reached the app says "Temporary limit reached" with the date it resets, and offers drawing the roof instead. It is deployed by the "Deploy server" workflow once the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are added; set the repository variable SOLAR_PROXY to its address and the next build uses it. Its address shows the month's count.
+- **Standard or Advanced**: Standard uses typical UK figures (Ofgem typical use and price cap, typical export rate, MCS install prices, a 440 W panel) and hides the detailed inputs; Advanced uses your own energy use, car, heat pump, tariff, costs and panels. Choose on the welcome screen, at the top of the results or in Settings; each level keeps its own figures, and the PDF says which was used.
+- **Place corners with a finger**: tap a corner on the map to place it, or press and hold for a magnifier that follows your finger and lift it on the exact spot. The crosshair and Add corner still work. The same goes for dots, and for moving a corner in Adjust.
 - **Results**: panels and kWp, kWh a year, each face's share of the ideal sun, month-by-month output, system cost, year-one saving, payback, 25-year gain and CO₂ avoided. A slider changes the number of panels, with buttons for the best 25-year return and the quickest payback.
 
 ## Installing on your phone
@@ -40,13 +40,13 @@ The app checks this repository's latest release each time it opens. When there i
 
 ## Google API key (one-off, about 10 minutes)
 
-The map and the Solar API need a Google Cloud API key. The first launch shows these steps with tappable links.
+The map needs a Google Cloud API key. The first launch shows these steps with tappable links.
 
 1. Create a project in the Google Cloud console (for example "My Solar Project").
 2. Turn on billing for it. Google asks for a card, but each of these APIs has 10,000 free requests a month, so personal use costs nothing.
-3. Enable **Maps JavaScript API** and **Solar API**.
+3. Enable **Maps JavaScript API**.
 4. Credentials → Create credentials → API key. Copy it and paste it into the app.
-5. Recommended: edit the key and add a website restriction for `https://appassets.androidplatform.net/*`, and API restrictions for the two APIs above. You can also set a daily quota on the Solar API (APIs & Services → Solar API → Quotas).
+5. Recommended: edit the key and add a website restriction for `https://appassets.androidplatform.net/*`, and an API restriction to that API.
 
 ### Built-in Android map (recommended)
 
@@ -55,8 +55,8 @@ Add the key as a repository secret called `MAPS_API_KEY` (Settings → Secrets a
 For the built-in map, also:
 
 1. Enable **Maps SDK for Android** in the same Google Cloud project.
-2. Either leave the key without an application restriction, or restrict it to **Android apps** with package `uk.solarroof.app` and SHA-1 `5F:AD:35:E9:FF:98:ED:D1:76:81:14:5E:F2:BC:23:C0:34:B4:64:F8` (the signing key in this repository). The app sends its package and SHA-1 with each Solar API request, so the Solar API works with that restriction too.
-3. API restrictions: Maps SDK for Android and Solar API (plus Maps JavaScript API if you keep the web map as a fallback).
+2. Either leave the key without an application restriction, or restrict it to **Android apps** with package `uk.solarroof.app` and SHA-1 `5F:AD:35:E9:FF:98:ED:D1:76:81:14:5E:F2:BC:23:C0:34:B4:64:F8` (the signing key in this repository). Now that the app no longer uses the Solar API, the Android restriction is recommended (add the Play version too: package `uk.mysolarproject.app` with the SHA-1 shown in Play Console > App integrity).
+3. API restrictions: Maps SDK for Android (plus Maps JavaScript API if you keep the web map as a fallback).
 
 The app targets Android 16 (API level 36): it draws edge to edge under the status and navigation bars and uses the predictive back gesture.
 
@@ -75,7 +75,7 @@ All calculations are in `app/src/main/assets/solar.js`, with tests in `tests/sol
 | Tidy blocks | Like a real installation: each Google face becomes its largest clean rectangle. A traced face does too if that keeps at least 70% of its panels; otherwise it keeps stepped rows without stubby part-rows. Switch to "Most panels" in Settings to squeeze in more. |
 | Recommended size | The best 25-year return using only faces with at least 75% of the ideal sun, so north faces are left out unless you choose "Fill the roof". |
 | Orientation and pitch performance | An hourly sun-path model of a typical year with UK monthly cloudiness and the Hay-Davies sky model. It gives about 958 kWh/kWp a year for a south roof at 35° near Oxford. East or west gets about 83% of that, north about 58%, and flat about 86%. |
-| Three yield estimates | Google Solar API (includes shading), PVGIS from the EU Joint Research Centre (satellite weather data, free), and the built-in model. Money figures use Google when available, otherwise PVGIS, otherwise the built-in model. |
+| Two yield estimates | PVGIS from the EU Joint Research Centre (satellite weather data, free) and the built-in model. Money figures use PVGIS, or the built-in model when offline. (Roof measurement by the Google Solar API was removed: it was too often wrong.) |
 | Energy flows | A half-hourly model of a typical day in each month: a sunny, an average and a dull day (1.6×, 1× and 0.4× the month's average output), and charging and non-charging days for the car. Solar output follows the sun path for each roof face on the clock (British Summer Time included). The house follows a typical UK daily pattern (evening peak), adjusted for how much someone is home in the day. Solar runs the house first, then the car; spare solar fills the battery; the rest is exported. Outside the cheap hours the battery runs the house (and the car if allowed); in the cheap hours the grid does, and the battery can be filled from the grid (the fill level that costs least is chosen for each kind of day). |
 | Tariff and night charging | Choose a standard rate or a cheap night rate right in the battery section. On a night rate the battery can be filled from the grid in the cheap hours ("Charge battery at night") or kept for solar only; the battery figures show how much it takes from the grid at night (and how much of that is November to February) and what that saves. |
 | Car charging | Plain charger: full power from the start time until done. Solar-aware charger: spare solar inside the window first, then a top-up at full power just before the finish time. A window too short for the charge is reported. |

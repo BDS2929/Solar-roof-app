@@ -6,10 +6,6 @@ plugins {
 // With it, the map is the native Android Google map (free to show).
 // Without it, the app asks for the key on first launch and uses the web map instead.
 def mapsKey = (System.getenv('MAPS_API_KEY') ?: '').trim().replaceAll('[^A-Za-z0-9_\\-]', '')
-// Optional: the app's own server for Google roof readings (repository variable SOLAR_PROXY, an https address).
-// It holds the key and keeps to the monthly limit. Without it, the app calls Google directly with the key above.
-def solarProxy = (System.getenv('SOLAR_PROXY') ?: '').trim()
-if (!(solarProxy ==~ /https:\/\/[A-Za-z0-9.\-]+(\/[A-Za-z0-9._\-\/]*)?/)) solarProxy = ''
 
 android {
     namespace 'uk.solarroof.app'
@@ -22,7 +18,6 @@ android {
         versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
         versionName "1.0." + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
         buildConfigField 'String', 'MAPS_API_KEY', '"' + mapsKey + '"'
-        buildConfigField 'String', 'SOLAR_PROXY', '"' + solarProxy + '"'
         // Same key for the built-in Android map (Maps SDK for Android).
         manifestPlaceholders = [MAPS_API_KEY: mapsKey]
     }

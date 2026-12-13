@@ -225,6 +225,9 @@
       emit(type === 'move' ? 'center_changed' : 'idle');
     } else if (type === 'click') {
       emit('click', { latLng: { lat: function () { return d.lat; }, lng: function () { return d.lng; } } });
+    } else if (type === 'hold' || type === 'holdsnap') {
+      // press and hold while placing corners (magnifier), see TouchRouter.java
+      if (window.NativeMaps.onHold) window.NativeMaps.onHold(type, d);
     } else if (type === 'loaded') {
       emit('tilesloaded');
     } else if (type === 'shape') {
