@@ -200,16 +200,27 @@
     return '<svg class="ico' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
   }
 
-  /* Where the user is: Find → Draw → Results, a small bar under the search bar (touches go through to the map). */
+  /* Where the user is in the steps: a small bar under the search bar (touches go through to the map). */
+  var STEP_NAMES = ['Corners', 'Gutter', 'Obstacles', 'EV charger', 'Battery', 'Results'];
+  function currentStep() {
+    var m = state.mode, t = state.drawTarget;
+    if (m === 'drawing' && (t === 'face' || t === 'match')) return 1;
+    if (m === 'drawing' && (t === 'obstacle' || t === 'dot')) return state.step ? 3 : -1;
+    if (state.step) return { gutter: 2, obstacles: 3, more: 3, ev: 4, battery: 5 }[state.step] || -1;
+    if (m === 'results' || m === 'paywall') return 6;
+    if (m === 'picked') return 1;
+    if (m === 'idle' || m === 'loading') return 0;
+    return -1;   // changing a slope from the results
+  }
   function updateSteps() {
     var el = $('steps');
     if (!el) return;
-    var m = state.mode;
-    var k = m === 'results' || m === 'paywall' ? 3 : (m === 'picked' || m === 'drawing' || m === 'face' || m === 'align') ? 2 : 1;
-    el.innerHTML = ['Find', 'Draw', 'Results'].map(function (t, i) {
-      var c = i + 1 < k ? 'done' : i + 1 === k ? 'on' : '';
-      return (i ? '<span class="sep"></span>' : '') + '<span class="s ' + c + '"><i>' + (i + 1 < k ? '✓' : i + 1) + '</i>' + t + '</span>';
-    }).join('');
+    var k = currentStep();
+    if (k === 0) { el.innerHTML = '<span class="s on">Find your house</span>'; el.hidden = false; return; }
+    el.innerHTML = STEP_NAMES.map(function (t, i) {
+      var n = i + 1, done = k === -1 || n < k, on = n === k;
+      return (i ? '<span class="sep"></span>' : '') + '<span class="s' + (done ? ' done' : on ? ' on' : '') + '"><i>' + (done ? '✓' : n) + '</i>' + (on ? t : '') + '</span>';
+    }).join('') + (k === -1 ? '<span class="s on" style="margin-left:4px">Change a slope</span>' : '');
     el.hidden = false;
   }
 
@@ -490,6 +501,8 @@
     if (state.mode === 'drawing') { placeAt(p, false); return; }
     if (state.mode === 'loading') return;
     if (state.mode === 'align') { toast('Use the arrows to move the outlines'); return; }
+    if (state.mode === 'guide') { toast('Carry on with the step below. You can change the slopes from the results.'); return; }
+    if (state.mode === 'face' && state.step === 'obstacles') { toast('Tap + Area or + Dot below, then mark it on the map'); return; }
     if (state.mode === 'face') {
       var ef = state.faces[state.editing];
       if (ef && !ef.auto && setGutterAt(ef, p)) return;
@@ -561,6 +574,7 @@
   function resetAnalysis() {
     clearLayer('pick'); clearLayer('draw'); clearLayer('faces'); clearLayer('clip');
     state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0; state.nEdit = false; state.rTab = 'panels';
+    state.step = null; state.setupDone = false; state.afterPay = null;
     state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face'; state.paidPlace = null;
   }
 
@@ -631,6 +645,8 @@
 
   function drawFaces() {
     clearLayer('faces');
+    // while obstacles are being marked the panels are hidden, so the roof can be seen
+    var hidePanels = state.step === 'obstacles' || (state.mode === 'drawing' && (state.drawTarget === 'obstacle' || state.drawTarget === 'dot'));
     state.faces.forEach(function (f, idx) {
       f.colour = panelColour((faceFactor(f) - 0.55) / 0.43);
       f.panelPolys = [];
@@ -663,7 +679,7 @@
           map: map, path: [f.points[gi], f.points[(gi + 1) % gn]], clickable: false, zIndex: 6, strokeColor: '#4DD4FF', strokeWeight: 6, strokeOpacity: 1
         }));
       }
-      (f.layout ? f.layout.panels : []).forEach(function (p) {
+      (hidePanels || !f.layout ? [] : f.layout.panels).forEach(function (p) {
         var poly = new gm.Polygon({
           map: map, paths: p.corners, clickable: !through, zIndex: 2,
           strokeColor: '#0B0F1A', strokeWeight: 0.8, fillColor: f.colour, fillOpacity: 0.9
@@ -809,8 +825,9 @@
 
   function onFaceTap(f, e) {
     if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
+    if (state.step) { toast(state.step === 'gutter' ? 'Tap an edge of this slope to make it the gutter' : 'Carry on with the step below. You can change the slopes from the results.'); return; }
     var i = state.faces.indexOf(f);
-    if (i >= 0) { state.editing = i; showFaceEditor(); setTimeout(function () { fitRoof(f); }, 280); }
+    if (i >= 0) { state.editing = i; zoneScreen(); setTimeout(function () { fitRoof(f); }, 280); }
   }
 
   /* ------------------------------------------------------------------ manual tracing */
@@ -991,17 +1008,18 @@
       ? 'Tap each corner of the <span class="hl">roof window, chimney or dormer</span> on the map. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.'
       : clip
       ? 'Tap each corner of <span class="hl">your own roof</span> on the map. For a semi or terrace, follow the party wall.'
-      : n === 0 ? 'Tap one end of the <span class="hl">ridge</span> (the top edge of this slope).'
-      : n === 1 ? 'Now the other end of the <span class="hl">ridge</span>. The slope faces away from it, down to the gutter.'
-      : 'Carry on round the slope, down to the gutter.' + (n >= 3 ? ' Tap Finish zone, or tap the first corner again to close it.' : '');
+      : n === 0 ? 'Tap each corner of <span class="hl">one roof slope</span> on the map, going round it. Starting with the two ends of the ridge (the top edge) helps.'
+      : n < 3 ? 'Now the next corner, going round the slope.'
+      : 'Carry on round the slope. Tap Next, or tap the first corner again to close it.';
     sheet(
-      '<div class="row"><h2 class="grow" style="margin:0">' + (obs ? 'Obstacle in zone ' + (state.editing + 1) : clip ? 'Only my house' : 'Draw zone ' + (state.faces.length + 1)) + '</h2>' +
-      '<span class="muted small">' + plural(n, 'corner') + '</span></div>' +
+      (obs || clip ? '<div class="row"><h2 class="grow" style="margin:0">' + (obs ? 'Obstacle in slope ' + (state.editing + 1) : 'Only my house') + '</h2>' +
+        '<span class="muted small">' + plural(n, 'corner') + '</span></div>'
+        : stepHead(1, 'Corners', 'slope ' + (state.faces.length + 1) + ' · ' + plural(n, 'corner'))) +
       '<p class="small" style="margin:6px 0 10px">' + tip + '</p>' +
       '<div class="row">' +
       '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>' + ico('undo') + 'Undo</button>' +
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
-      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + ico('check') + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
+      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + ico('check') + (clip || obs ? 'Done' : 'Next: gutter') + '</button>' +
       '</div>' +
       '<p class="muted small" style="margin-top:8px"><b>Tap</b> a corner on the map to place it, or <b>press and hold</b> for a magnifier, slide to the exact spot and lift your finger. Pinch to zoom in close. A green magnifier means it will snap to a corner you already drew.</p>');
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
@@ -1041,9 +1059,10 @@
     state.drawPts = [];
     var target = state.drawTarget;
     state.drawTarget = 'face';
-    if ((target === 'obstacle' || target === 'dot') && state.faces[state.editing]) { showFaceEditor(); return; }
+    if ((target === 'obstacle' || target === 'dot') && state.faces[state.editing]) { zoneScreen(); return; }
     if (target === 'adjust') { cancelAdjust(); return; }
     if (target === 'match') { state.photoDraft = null; state.mode = state.faces.length ? 'results' : 'picked'; backFromPhotoStart(); return; }
+    if (state.step && state.faces.length) { zoneScreen(); return; }
     if (state.faces.length) { state.mode = 'results'; showResults(); }
     else { state.mode = 'picked'; pick(state.pick, state.pick && state.pick.label); }
   }
@@ -1071,7 +1090,7 @@
     state.drawTarget = 'face';
     if (f) (f.obstacles = f.obstacles || []).push({ type: 'area', points: pts });
     relayoutAll();
-    showFaceEditor();
+    zoneScreen();
     toast('Obstacle added. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.');
   }
 
@@ -1099,7 +1118,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-dot]'), function (b) {
       b.addEventListener('click', function () { state.dotRadius = +b.getAttribute('data-dot'); renderDotSheet(); });
     });
-    on('dotDone', 'click', function () { state.drawTarget = 'face'; showFaceEditor(); });
+    on('dotDone', 'click', function () { state.drawTarget = 'face'; zoneScreen(); });
   }
 
   function placeDotAt(p) {
@@ -1123,7 +1142,7 @@
       '<p class="muted small">' + (o.type === 'dot' ? 'Dot with a ' + fmt(o.radius * 100) + ' cm clear radius' : 'Area') + ' in zone ' + (i + 1) + '.</p>' +
       '<div class="row"><button class="btn ghost grow" id="obsKeep">Keep it</button><button class="btn danger grow" id="obsDel">Remove</button></div>');
     on('obsKeep', 'click', showFaceEditor);
-    on('obsDel', 'click', function () { f.obstacles.splice(oi, 1); relayoutAll(); showFaceEditor(); toast('Obstacle removed'); });
+    on('obsDel', 'click', function () { f.obstacles.splice(oi, 1); relayoutAll(); zoneScreen(); toast('Obstacle removed'); });
   }
 
   /* Traced zones are rarely true: make gutter and ridge parallel and square to the slope. */
@@ -1346,7 +1365,7 @@
     state.drawTarget = 'face';
     var c = $('cross');
     if (c) c.classList.remove('snap');
-    showFaceEditor();
+    zoneScreen();
     if (changed) toast('Zone adjusted');
   }
 
@@ -1359,7 +1378,7 @@
     adjust = null;
     clearLayer('draw');
     state.drawTarget = 'face';
-    showFaceEditor();
+    zoneScreen();
   }
 
   function renderAdjustSheet() {
@@ -1665,11 +1684,11 @@
       '<button class="btn ghost block" id="anBack" style="margin-top:8px">Back</button>');
     on('anMap', 'click', startTrace);
     on('anPhoto', 'click', startFromPhoto);
-    on('anBack', 'click', function () { if (state.faces[state.editing]) showFaceEditor(); else backToResults(); });
+    on('anBack', 'click', function () { if (state.faces[state.editing]) zoneScreen(); else backToResults(); });
   }
 
   function backFromPhotoStart() {
-    if (state.faces[state.editing]) showFaceEditor();
+    if (state.faces[state.editing]) zoneScreen();
     else if (state.faces.length) backToResults();
     else if (state.pick) pick(state.pick, state.pick.label);
   }
@@ -1762,9 +1781,10 @@
     state.faces.push(f);
     state.editing = state.faces.length - 1;
     state.mode = 'face';
+    state.step = 'gutter';
     var linked = window.RoofPhoto.attach(f, d);
     relayoutAll();
-    showFaceEditor();
+    zoneScreen();
     setTimeout(fitRoof, 280);
     if (!linked) { toast('The zone is on the map, but its corners did not line up with the photo'); return; }
     // show the result on the photo straight away
@@ -1774,7 +1794,7 @@
       relayout: function () { relayoutAll(); },
       straighten: function () { return straightenZone(f); },
       unstraighten: function () { unstraightenZone(f); },
-      onClose: function () { if (state.faces[idx] === f) { state.editing = idx; showFaceEditor(); } }
+      onClose: function () { if (state.faces[idx] === f) { state.editing = idx; zoneScreen(); } }
     });
   }
 
@@ -1787,8 +1807,9 @@
     state.faces.push(f);
     state.editing = state.faces.length - 1;
     state.mode = 'face';
+    state.step = 'gutter';
     relayoutAll();
-    showFaceEditor();
+    zoneScreen();
     setTimeout(fitRoof, 280);
     // A zone sharing a ridge or hip with this one now knows which way it faces too (unless set by hand).
     state.faces.forEach(function (g) {
@@ -1797,7 +1818,203 @@
       var az = Math.round(S.facingFromDrawing(g.points, oth, g.photo ? 'gutter' : 'ridge'));
       if (Math.abs(((az - g.azimuth + 540) % 360) - 180) > 1) { g.azimuth = az; relayoutAll(); }
     });
-    toast('Gutter in blue: slopes down to the ' + S.compassName(f.azimuth).toLowerCase() + '. Wrong edge? Tap the right one.', 5000);
+  }
+
+  var DIRS = [['N', 0], ['NE', 45], ['E', 90], ['SE', 135], ['S', 180], ['SW', 225], ['W', 270], ['NW', 315]];
+  var PITCHES = [['Flat', 0], ['Low', 25], ['Typical', 35], ['Steep', 45]];
+  /* Which way the slope faces: a compass with the arrow, the angle and the eight directions (the arrow's one highlighted). */
+  function directionCard(f) {
+    var near = S.compassShort(f.azimuth);
+    return '<div class="card dircard">' +
+      '<div class="row" style="gap:12px;padding:10px 0 8px">' + compassDial(f.azimuth) +
+      '<div class="grow"><b id="dirText">Slopes down to ' + Math.round(f.azimuth) + '° · ' + S.compassName(f.azimuth).toLowerCase() + '</b>' +
+      '<div class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery.' : 'The gutter is the <b class="gut">blue edge</b> on the map. Wrong edge? Tap the right one and the arrow turns to point down across it.') + '</div></div></div>' +
+      '<div class="chips" style="padding-bottom:10px">' + DIRS.map(function (d) {
+        return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
+      }).join('') + '</div></div>';
+  }
+  /* Direction buttons and pitch buttons of a slope. */
+  function bindSlope(f) {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-az]'), function (b) {
+      b.addEventListener('click', function () {
+        var chosen = +b.getAttribute('data-az');
+        // Drawn zones: use the roof's real bearing, square to the ridge/gutter edge nearest this direction.
+        f.azimuth = Math.round(f.auto ? chosen : S.edgeAlignedAzimuth(f.points, chosen, 30));
+        f.dirSet = true;
+        refreshFace();
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
+      b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });
+    });
+    on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
+    on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
+  }
+  function pitchControls(f) {
+    return '<div class="chips">' + PITCHES.map(function (p) {
+        return '<button class="chip' + (Math.abs(f.pitch - p[1]) < 0.5 ? ' on' : '') + '" data-pitch="' + p[1] + '">' + p[0] + ' ' + p[1] + '°</button>';
+      }).join('') + '</div>' +
+      '<div class="slider-head" style="margin-top:8px"><span class="muted small">Pitch</span><b id="pitchVal">' + f.pitch + '°</b></div>' +
+      '<input type="range" id="pitch" min="0" max="60" step="1" value="' + f.pitch + '">' +
+      '<p class="muted small">Most UK pitched roofs are 30–45°. Bungalows and extensions are often 15–25°.</p>';
+  }
+
+  /* ------------------------------------------------------------------ the steps: 1 corners, 2 gutter, 3 obstacles, 4 EV charger, 5 battery, 6 results */
+
+  function stepHead(k, title, sub) {
+    return '<div class="stephead"><span class="num">' + k + '</span><div class="grow"><div class="muted small">Step ' + k + ' of 6</div>' +
+      '<h2 style="margin:0">' + title + '</h2></div>' + (sub ? '<span class="muted small">' + sub + '</span>' : '') + '</div>';
+  }
+
+  /* Back to whatever the user was doing with a slope: the step, or the zone screen. */
+  function zoneScreen() {
+    var s = state.step;
+    if (s === 'gutter') showGutterStep();
+    else if (s === 'obstacles') showObstacleStep();
+    else if (s === 'more') showMoreStep();
+    else if (s === 'ev') showEvStep();
+    else if (s === 'battery') showBatteryStep();
+    else showFaceEditor();
+  }
+
+  function showGutterStep() {
+    var f = state.faces[state.editing];
+    if (!f) { showMoreStep(); return; }
+    state.step = 'gutter';
+    state.mode = 'face';
+    drawFaces();
+    applySelection();
+    sheet(stepHead(2, 'Gutter', 'slope ' + (state.editing + 1)) +
+      '<p class="small" style="margin:8px 0">Tap the <b class="gut">gutter</b> on the map: the lower edge of this slope, where the rain runs off. The blue edge is our guess.</p>' +
+      directionCard(f) +
+      '<h3>How steep is the roof?</h3>' + pitchControls(f) +
+      '<div class="row" style="margin-top:12px"><button class="btn grow" id="stAdjust">' + ico('move') + 'Adjust corners</button>' +
+      '<button class="btn primary grow" id="stNext">Next: obstacles</button></div>' +
+      '<p class="muted small" style="text-align:center;margin-top:10px"><span class="a" id="stRedo">Draw this slope again</span></p>', { keepScroll: true });
+    bindSlope(f);
+    on('stAdjust', 'click', startAdjust);
+    on('stRedo', 'click', redoSlope);
+    on('stNext', 'click', function () { showObstacleStep(); zoomForObstacles(); });
+  }
+
+  function redoSlope() {
+    state.faces.splice(state.editing, 1);
+    state.editing = -1;
+    state.step = null;
+    relayoutAll();
+    startTrace();
+  }
+
+  function showObstacleStep() {
+    var f = state.faces[state.editing];
+    if (!f) { showMoreStep(); return; }
+    state.step = 'obstacles';
+    state.mode = 'face';
+    drawFaces();
+    applySelection();
+    var obs = f.obstacles || [], dots = obs.filter(function (o) { return o.type === 'dot'; }).length, areas = obs.length - dots;
+    sheet(stepHead(3, 'Obstacles', 'slope ' + (state.editing + 1)) +
+      '<p class="small" style="margin:8px 0">Mark anything the panels must avoid. The panels are hidden so you can see the roof.</p>' +
+      '<div class="row"><button class="btn grow" id="obsArea">' + ico('plus') + 'Area</button><button class="btn grow" id="obsDot">' + ico('plus') + 'Dot</button></div>' +
+      '<p class="muted small"><b>Area</b>: a roof window, chimney or dormer (tap its corners). <b>Dot</b>: a vent pipe, flue or aerial (tap it).</p>' +
+      (f.photo && f.photo.fit ? '<button class="btn block" id="stPhoto">' + ico('photo') + 'Mark them on the roof photo</button>' : '') +
+      '<div class="notice" style="margin-top:10px">' + (obs.length
+        ? 'Marked: ' + [areas ? plural(areas, 'area') : '', dots ? plural(dots, 'dot') : ''].filter(Boolean).join(' and ') + '. Tap one on the map to remove it.'
+        : 'Nothing marked yet. No obstacles? Just tap Next.') + '</div>' +
+      '<div class="row" style="margin-top:12px"><button class="btn grow" id="stBack">Back</button><button class="btn primary grow" id="stNext">Next</button></div>', { keepScroll: true });
+    on('obsArea', 'click', startObstacleArea);
+    on('obsDot', 'click', startObstacleDot);
+    on('stPhoto', 'click', function () { openZonePhoto(f); });
+    on('stBack', 'click', showGutterStep);
+    on('stNext', 'click', function () { showMoreStep(); setTimeout(fitRoof, 260); });
+  }
+
+  /* The roof photo of a slope, to see the panels or mark obstacles on it. */
+  function openZonePhoto(f) {
+    if (!window.RoofPhoto) return;
+    var idx = state.faces.indexOf(f);
+    window.RoofPhoto.open({
+      face: f, index: idx, settings: settings, toast: toast,
+      relayout: function () { relayoutAll(); },
+      straighten: function () { return straightenZone(f); },
+      unstraighten: function () { unstraightenZone(f); },
+      onClose: function () { if (state.faces[idx] === f) { state.editing = idx; zoneScreen(); } }
+    });
+  }
+
+  function showMoreStep() {
+    state.step = 'more';
+    state.mode = 'guide';
+    if (!state.faces[state.editing]) state.editing = state.faces.length - 1;
+    var f = state.faces[state.editing];
+    drawFaces();
+    var total = 0;
+    state.faces.forEach(function (g) { total += g.layout ? g.layout.count : 0; });
+    sheet(stepHead(3, 'Another slope?') +
+      (f ? '<div class="notice" style="margin:8px 0">Slope ' + (state.editing + 1) + ': ' + plural(f.layout ? f.layout.count : 0, 'panel') + ' fit' +
+        (state.faces.length > 1 ? ' · ' + plural(total, 'panel') + ' on the whole roof' : '') + '.</div>' : '') +
+      '<p class="small">Does another part of the roof face the sun? Add each slope that could take panels.</p>' +
+      '<button class="btn block" id="stAnother">' + ico('plus') + 'Add another slope</button>' +
+      '<div class="row" style="margin-top:10px"><button class="btn grow" id="stBack">Back</button>' +
+      '<button class="btn primary grow" id="stNext">' + (state.setupDone ? ico('chart') + 'See results' : 'Next: EV charger') + '</button></div>');
+    on('stAnother', 'click', chooseAnother);
+    on('stBack', 'click', function () { if (f) showObstacleStep(); });
+    on('stNext', 'click', function () { if (state.setupDone) finishSteps(); else { showEvStep(); setTimeout(fitRoof, 260); } });
+  }
+
+  function showEvStep() {
+    if (!resultsUnlocked()) { state.afterPay = 'ev'; showPaywall(); return; }
+    state.step = 'ev';
+    state.mode = 'guide';
+    drawFaces();
+    sheet(stepHead(4, 'EV charger') +
+      '<p class="small" style="margin:8px 0">Do you charge an electric car at home? It changes how much electricity you use, and the best battery size.</p>' +
+      evBox() +
+      (advancedLevel() ? '<button class="btn block ghost" id="usageBtn">' + ico('bolt') + 'More detail: charging times, heat pump, your use</button>' : '') +
+      '<div class="row" style="margin-top:12px"><button class="btn grow" id="stBack">Back</button><button class="btn primary grow" id="stNext">Next: battery</button></div>', { keepScroll: true });
+    bindEnergy(showEvStep);
+    on('stBack', 'click', showMoreStep);
+    on('stNext', 'click', function () { showBatteryStep(); $('sheetBody').scrollTop = 0; setTimeout(fitRoof, 260); });
+  }
+
+  function showBatteryStep() {
+    state.step = 'battery';
+    state.mode = 'guide';
+    drawFaces();
+    var d = designNow();
+    sheet(stepHead(5, 'Battery') +
+      '<p class="small" style="margin:8px 0">A battery stores spare solar for the evening' + (settings.car ? ' and the car' : '') +
+      '. Pick a size to see what it adds, then include it, or go on without one.</p>' +
+      batteryCard(d.gen, d.kwp, d.mo, { noEv: true }).replace('<h3>Battery</h3>', '') +
+      '<div class="row" style="margin-top:12px"><button class="btn grow" id="stBack">Back</button><button class="btn primary grow" id="stNext">' + ico('chart') + 'See results</button></div>', { keepScroll: true });
+    bindEnergy(showBatteryStep);
+    on('stBack', 'click', showEvStep);
+    on('stNext', 'click', finishSteps);
+  }
+
+  /* The phone's back button during the steps: the step before. */
+  function stepBack() {
+    var s = state.step;
+    if (s === 'gutter') redoSlope();
+    else if (s === 'obstacles') showGutterStep();
+    else if (s === 'more') showObstacleStep();
+    else if (s === 'ev') showMoreStep();
+    else if (s === 'battery') showEvStep();
+  }
+
+  function finishSteps() {
+    state.step = null;
+    state.setupDone = true;
+    backToResults();
+  }
+
+  /* The design as it stands (the recommended number of panels unless the user chose one). */
+  function designNow() {
+    var pl = panelList(), list = pl.list;
+    var n = Math.max(1, Math.min(state.n || recommendedFrom(pl) || list.length, list.length || 1));
+    var gen = new Array(12).fill(0);
+    list.slice(0, n).forEach(function (it) { addMonthly(gen, primaryMonthly(it)); });
+    return { pl: pl, n: n, gen: gen, kwp: n * settings.panelWatts / 1000, mo: modelOpts(pl) };
   }
 
   function showFaceEditor() {
@@ -1807,9 +2024,6 @@
     drawFaces();
     applySelection();
     var factor = faceFactor(f);
-    var dirs = [['N', 0], ['NE', 45], ['E', 90], ['SE', 135], ['S', 180], ['SW', 225], ['W', 270], ['NW', 315]];
-    var near = S.compassShort(f.azimuth);
-    var pitchPresets = [['Flat', 0], ['Low', 25], ['Typical', 35], ['Steep', 45]];
     var lay = f.layout;
     var emptyMsg = f.auto
       ? 'No panels here: this zone is too small for a group of ' + settings.minPanels + ', or a better zone already uses the space.'
@@ -1823,23 +2037,11 @@
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
-      '<div class="card dircard">' +
-        '<div class="row" style="gap:12px;padding:10px 0 8px">' + compassDial(f.azimuth) +
-        '<div class="grow"><b id="dirText">Slopes down to ' + Math.round(f.azimuth) + '° · ' + S.compassName(f.azimuth).toLowerCase() + '</b>' +
-        '<div class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery.' : 'The gutter is the <b class="gut">blue edge</b> on the map. Wrong edge? Tap the right one and the arrow turns to point down across it.') + '</div></div></div>' +
-        '<div class="chips" style="padding-bottom:10px">' + dirs.map(function (d) {
-          return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
-        }).join('') + '</div></div>' +
+      directionCard(f) +
       '<button class="btn block" id="adjust" style="margin-top:8px">' + ico('move') + 'Adjust the zone: move, add or delete corners</button>' +
       (advancedLevel() ? orientChoice(f) + layoutChoice(f) : '') +
       obstacleSection(f) +
-      '<h3>Roof pitch</h3>' +
-      '<div class="chips">' + pitchPresets.map(function (p) {
-        return '<button class="chip' + (Math.abs(f.pitch - p[1]) < 0.5 ? ' on' : '') + '" data-pitch="' + p[1] + '">' + p[0] + ' ' + p[1] + '°</button>';
-      }).join('') + '</div>' +
-      '<div class="slider-head" style="margin-top:8px"><span class="muted small">Pitch</span><b id="pitchVal">' + f.pitch + '°</b></div>' +
-      '<input type="range" id="pitch" min="0" max="60" step="1" value="' + f.pitch + '">' +
-      '<p class="muted small">Most UK pitched roofs are 30–45°. Bungalows and extensions are often 15–25°.</p>' +
+      '<h3>Roof pitch</h3>' + pitchControls(f) +
       (f.auto ? '' :
         '<h3>Gap from the zone edges</h3>' +
         '<div class="chips">' + [0.2, 0.3, 0.4, 0.5].map(function (g) {
@@ -1852,18 +2054,7 @@
       '</div>' +
       '<button class="btn block danger" id="delFace">' + ico('trash') + 'Remove this zone</button>', { keepScroll: true });
 
-    Array.prototype.forEach.call(document.querySelectorAll('[data-az]'), function (b) {
-      b.addEventListener('click', function () {
-        var chosen = +b.getAttribute('data-az');
-        // Drawn zones: use the roof's real bearing, square to the ridge/gutter edge nearest this direction.
-        f.azimuth = Math.round(f.auto ? chosen : S.edgeAlignedAzimuth(f.points, chosen, 30));
-        f.dirSet = true;
-        refreshFace();
-      });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
-      b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });
-    });
+    bindSlope(f);
     Array.prototype.forEach.call(document.querySelectorAll('[data-orient]'), function (b) {
       b.addEventListener('click', function () { f.orient = +b.getAttribute('data-orient'); refreshFace(); });
     });
@@ -1874,24 +2065,12 @@
       b.addEventListener('click', function () { f.setback = +b.getAttribute('data-gap'); refreshFace(); });
     });
 
-    on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
-    on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
     on('another', 'click', chooseAnother);
     on('adjust', 'click', startAdjust);
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
     on('obsDot', 'click', startObstacleDot);
-    on('obsPhoto', 'click', function () {
-      if (!window.RoofPhoto) return;
-      var idx = state.editing;
-      window.RoofPhoto.open({
-        face: f, index: idx, settings: settings, toast: toast,
-        relayout: function () { relayoutAll(); },
-        straighten: function () { return straightenZone(f); },
-        unstraighten: function () { unstraightenZone(f); },
-        onClose: function () { if (state.faces[idx] === f) { state.editing = idx; showFaceEditor(); } }
-      });
-    });
+    on('obsPhoto', 'click', function () { openZonePhoto(f); });
     on('obsClear', 'click', function () { f.obstacles = []; refreshFace(); toast('Obstacles removed'); });
     on('delFace', 'click', function () {
       state.faces.splice(state.editing, 1);
@@ -1954,7 +2133,7 @@
 
   function refreshFace() {
     relayoutAll();
-    showFaceEditor();
+    zoneScreen();
   }
 
   /* ------------------------------------------------------------------ PVGIS (EU Joint Research Centre) */
@@ -2094,6 +2273,7 @@
       return;
     }
     if (!resultsUnlocked()) { showPaywall(); return; }
+    if (state.afterPay === 'ev') { state.afterPay = null; showEvStep(); return; }
     state.mode = 'results';
     var n = Math.max(1, Math.min(state.n || list.length, list.length));
     state.n = n;
@@ -2227,64 +2407,7 @@
       b.addEventListener('click', function () { state.n = +b.getAttribute('data-n'); showResults({ keepScroll: true }); });
     });
     on('editAssump', 'click', showSettings);
-    on('batAdd', 'click', function () { settings.batteryKwh = +$('batAdd').getAttribute('data-kwh'); saveSettings(); showResults({ keepScroll: true }); toast('Battery included in the figures'); });
-    on('usageBtn', 'click', showUsage);
-    Array.prototype.forEach.call(document.querySelectorAll('[data-tariff]'), function (b) {
-      b.addEventListener('click', function () {
-        readTariff();
-        settings.offPeak = +b.getAttribute('data-tariff');
-        saveSettings(); showResults({ keepScroll: true });
-      });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-gridcharge]'), function (b) {
-      b.addEventListener('click', function () {
-        readTariff();
-        settings.gridCharge = +b.getAttribute('data-gridcharge');
-        saveSettings(); showResults({ keepScroll: true });
-      });
-    });
-    on('tariffSave', 'click', function () {
-      readTariff(); saveSettings(); showResults({ keepScroll: true }); toast('Figures updated');
-    });
-    on('carAdd', 'click', showUsage);
-    Array.prototype.forEach.call(document.querySelectorAll('[data-bchoice]'), function (b) {
-      b.addEventListener('click', function () {
-        var c = b.getAttribute('data-bchoice');
-        if (c === 'car' && !settings.car) { showUsage(); return; }
-        state.batteryChoice = c;
-        showResults({ keepScroll: true });
-      });
-    });
-    function evChanged() {
-      saveSettings();
-      state.batteryChoice = settings.car ? 'car' : (state.batteryChoice === 'car' ? null : state.batteryChoice);
-      showResults({ keepScroll: true, keepCollapsed: true });
-    }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-ev]'), function (b) {
-      b.addEventListener('click', function () {
-        var v = +b.getAttribute('data-ev');
-        settings.car = v ? 1 : 0;
-        settings.carSolar = v === 2 ? 1 : 0;
-        if (v) applyCarBattery(settings.carBatteryCap || 60);
-        evChanged();
-        toast(v ? 'Car added to the figures' : 'Car taken out of the figures');
-      });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-evcap]'), function (b) {
-      b.addEventListener('click', function () { applyCarBattery(+b.getAttribute('data-evcap')); evChanged(); });
-    });
-    on('evMinus', 'click', function () { applyCarBattery((settings.carBatteryCap || 60) - 5); evChanged(); });
-    on('evPlus', 'click', function () { applyCarBattery((settings.carBatteryCap || 60) + 5); evChanged(); });
-    function setCustomBattery(v) {
-      setPref('batteryCustom', String(v));
-      state.batteryChoice = 'custom';
-      showResults({ keepScroll: true, keepCollapsed: true });
-    }
-    on('bMinus', 'click', function () { setCustomBattery(batteryStep(+$('bMinus').getAttribute('data-kwh'), -1)); });
-    on('bPlus', 'click', function () { setCustomBattery(batteryStep(+$('bPlus').getAttribute('data-kwh'), 1)); });
-    on('bSlider', 'input', function () { $('bVal').textContent = fmt(+$('bSlider').value, 1) + ' kWh'; });
-    on('bSlider', 'change', function () { setCustomBattery(+$('bSlider').value); });
-    on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
+    bindEnergy(function () { showResults({ keepScroll: true, keepCollapsed: true }); });
     Array.prototype.forEach.call(document.querySelectorAll('#sheet [data-level]'), function (b) {
       b.addEventListener('click', function () { setLevel(b.getAttribute('data-level')); });
     });
@@ -2304,6 +2427,68 @@
         if (f) onFaceTap(f, null);
       });
     });
+  }
+
+  /* The battery, tariff and car controls (results Battery tab and the guided steps); redraw() shows the screen again. */
+  function bindEnergy(redraw) {
+    on('batAdd', 'click', function () { settings.batteryKwh = +$('batAdd').getAttribute('data-kwh'); saveSettings(); redraw(); toast('Battery included in the figures'); });
+    on('usageBtn', 'click', showUsage);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tariff]'), function (b) {
+      b.addEventListener('click', function () {
+        readTariff();
+        settings.offPeak = +b.getAttribute('data-tariff');
+        saveSettings(); redraw();
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-gridcharge]'), function (b) {
+      b.addEventListener('click', function () {
+        readTariff();
+        settings.gridCharge = +b.getAttribute('data-gridcharge');
+        saveSettings(); redraw();
+      });
+    });
+    on('tariffSave', 'click', function () {
+      readTariff(); saveSettings(); redraw(); toast('Figures updated');
+    });
+    on('carAdd', 'click', showUsage);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-bchoice]'), function (b) {
+      b.addEventListener('click', function () {
+        var c = b.getAttribute('data-bchoice');
+        if (c === 'car' && !settings.car) { showUsage(); return; }
+        state.batteryChoice = c;
+        redraw();
+      });
+    });
+    function evChanged() {
+      saveSettings();
+      state.batteryChoice = settings.car ? 'car' : (state.batteryChoice === 'car' ? null : state.batteryChoice);
+      redraw();
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-ev]'), function (b) {
+      b.addEventListener('click', function () {
+        var v = +b.getAttribute('data-ev');
+        settings.car = v ? 1 : 0;
+        settings.carSolar = v === 2 ? 1 : 0;
+        if (v) applyCarBattery(settings.carBatteryCap || 60);
+        evChanged();
+        toast(v ? 'Car added to the figures' : 'Car taken out of the figures');
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-evcap]'), function (b) {
+      b.addEventListener('click', function () { applyCarBattery(+b.getAttribute('data-evcap')); evChanged(); });
+    });
+    on('evMinus', 'click', function () { applyCarBattery((settings.carBatteryCap || 60) - 5); evChanged(); });
+    on('evPlus', 'click', function () { applyCarBattery((settings.carBatteryCap || 60) + 5); evChanged(); });
+    function setCustomBattery(v) {
+      setPref('batteryCustom', String(v));
+      state.batteryChoice = 'custom';
+      redraw();
+    }
+    on('bMinus', 'click', function () { setCustomBattery(batteryStep(+$('bMinus').getAttribute('data-kwh'), -1)); });
+    on('bPlus', 'click', function () { setCustomBattery(batteryStep(+$('bPlus').getAttribute('data-kwh'), 1)); });
+    on('bSlider', 'input', function () { $('bVal').textContent = fmt(+$('bSlider').value, 1) + ' kWh'; });
+    on('bSlider', 'change', function () { setCustomBattery(+$('bSlider').value); });
+    on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); redraw(); toast('Battery removed from the figures'); });
   }
 
   /* Results tabs switch in place, without working the figures out again. */
@@ -2426,7 +2611,8 @@
     return Math.max(1, Math.min(40, v));
   }
 
-  function batteryCard(gen, kwp, mo) {
+  function batteryCard(gen, kwp, mo, opts) {
+    opts = opts || {};
     var key = JSON.stringify([gen.map(function (x) { return Math.round(x); }), kwp, settings, mo.lat, mo.lng, shapeCache.key]);
     if (batteryMemo.key !== key) batteryMemo = { key: key, value: S.batteryOptions(gen, kwp, mo) };
     var o = batteryMemo.value;
@@ -2458,7 +2644,7 @@
         (o.home && Math.abs(cKwh - o.home.kwh) > 0.01 ? ' Suggested for the house: ' + fmt(o.home.kwh, 1) + ' kWh.' : '')
     }[choice];
     var four = advancedLevel() || !!settings.car;
-    var html = '<h3>Battery</h3>' + (advancedLevel() ? tariffBox() : evBox()) +
+    var html = '<h3>Battery</h3>' + (advancedLevel() ? tariffBox() : opts.noEv ? '' : evBox()) +
       '<div class="tiles' + (four ? ' four' : '') + '">' + tile('home', 'Home use', o.home) + (four ? tile('car', 'Home + car', o.car) : '') + tile('max', 'Max capacity', o.max) + tile('custom', 'Your size', custom) + '</div>' +
       (choice === 'custom' ? '<div class="stepper">' +
         '<button id="bMinus" data-kwh="' + cKwh + '" aria-label="Smaller battery"' + (cKwh <= 1 ? ' disabled' : '') + '>−</button>' +
@@ -3070,7 +3256,7 @@
     yieldCache = {};
     if (state.faces.length) relayoutAll();
     if (state.mode === 'results' || state.mode === 'paywall') { state.n = recommendedN(); showResults(); fetchPvgisForCurrent(); }
-    else if (state.mode === 'face') showFaceEditor();
+    else if (state.step || state.mode === 'face') zoneScreen();
   }
 
   function appVersion() {
@@ -3091,6 +3277,7 @@
       else cancelDraw();
       return true;
     }
+    if (state.step) { stepBack(); return true; }
     if (state.mode === 'face' || state.mode === 'align') { backToResults(); return true; }
     if (state.mode === 'results' || state.mode === 'picked' || state.mode === 'paywall') { newSearch(); return true; }
     return false;
@@ -3098,7 +3285,9 @@
 
   /* ------------------------------------------------------------------ start */
 
-  window.__solarApp = { state: state, settings: function () { return settings; }, showResults: showResults };
+  window.__solarApp = { state: state, settings: function () { return settings; }, showResults: showResults,
+    // used by the automated checks of the zone screen: leave the steps as if they were done
+    skipSteps: function () { state.step = null; state.setupDone = true; if (state.faces[state.editing]) { state.mode = 'face'; showFaceEditor(); } else backToResults(); } };
 
   var key = apiKey();
   if (window.NativeMaps && window.NativeMaps.available) {

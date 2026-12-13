@@ -26,6 +26,16 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 - **Which way a slope faces**: draw a slope starting with the two ends of its ridge (the top edge); it faces away from them. A slope that shares an edge with another zone (a ridge or a hip) faces away from that edge whatever order it was drawn in, and the neighbour is re-checked too. The zone screen shows the gutter edge in blue with the angle and compass; if it is the wrong edge, tap the right one on the map and the arrow turns to point down across it.
 - **Results**: panels and kWp, kWh a year, each face's share of the ideal sun, month-by-month output, system cost, year-one saving, payback, 25-year gain and CO₂ avoided. A slider changes the number of panels, with buttons for the best 25-year return and the quickest payback.
 
+
+## How it works: six steps
+
+1. **Corners**: tap the corners of one roof slope on the satellite map (or outline it on a photo).
+2. **Gutter**: the gutter edge is shown in blue; tap the right edge if needed, and set how steep the roof is.
+3. **Obstacles**: mark roof windows, chimneys (areas) and vent pipes (dots); the panels are hidden meanwhile. Then add another slope or carry on.
+4. **EV charger**: whether an electric car is charged at home, its charger and battery size.
+5. **Battery**: suggested sizes or your own, and what each adds.
+6. **Results**: panels, output, money, battery and the PDF report. Tap a slope later to change it.
+
 ## Installing on your phone
 
 There are two versions, built from the same code:

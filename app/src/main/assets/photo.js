@@ -250,7 +250,9 @@
       path(g, outline);
       g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,0.95)'; g.setLineDash([6, 4]); g.stroke(); g.setLineDash([]);
     }
-    if (showPanels && f.layout) {
+    // while obstacles are being marked the panels are hidden, so the roof can be seen
+    var marking = tool === 'dot' || tool === 'area' || tool === 'pobs' || tool === 'pdot' || tool === 'parea';
+    if (showPanels && !marking && f.layout) {
       f.layout.panels.forEach(function (pn) {
         var q = mapped(pn.corners);
         if (!q) return;
