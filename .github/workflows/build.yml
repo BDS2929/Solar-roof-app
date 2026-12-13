@@ -30,15 +30,19 @@ jobs:
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
           SOLAR_PROXY: ${{ vars.SOLAR_PROXY }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon assembleDevRelease bundlePlayRelease
 
       - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk my-solar-project.apk
+        run: |
+          cp app/build/outputs/apk/dev/release/app-dev-release.apk my-solar-project.apk
+          cp app/build/outputs/bundle/playRelease/app-play-release.aab my-solar-project-play.aab
 
       - uses: actions/upload-artifact@v4
         with:
           name: my-solar-project-apk
-          path: my-solar-project.apk
+          path: |
+            my-solar-project.apk
+            my-solar-project-play.aab
 
       - name: Publish as the "latest" release
         env:
@@ -46,7 +50,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest my-solar-project.apk \
+          gh release create latest my-solar-project.apk my-solar-project-play.aab \
             --target "$GITHUB_SHA" \
             --title "My Solar Project - build ${GITHUB_RUN_NUMBER}" \
-            --notes "Open this page on your Android phone, tap my-solar-project.apk under Assets, then open the download to install."
+            --notes "Development test version: open this page on your Android phone, tap my-solar-project.apk under Assets, then open the download to install. my-solar-project-play.aab is the Google Play version, to upload in Play Console."

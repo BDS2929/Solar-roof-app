@@ -117,7 +117,7 @@ public class MainActivity extends Activity {
         density = getResources().getDisplayMetrics().density;
         Net.init(this);
         // Look for a newer build on GitHub (also from the crash screen, as the new build may fix it)
-        Updater.onOpen(this);
+        if (!BuildConfig.STORE) Updater.onOpen(this);   // the Play version is updated by Google Play only
 
         String crash = App.readCrash(this);
         if (crash != null) {
@@ -1093,12 +1093,18 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isStore() {
+            return BuildConfig.STORE;
+        }
+
+        @JavascriptInterface
         public String solarProxy() {
             return BuildConfig.SOLAR_PROXY;
         }
 
         @JavascriptInterface
         public void checkUpdate() {
+            if (BuildConfig.STORE) return;
             runOnUiThread(() -> Updater.check(MainActivity.this, true));
         }
 

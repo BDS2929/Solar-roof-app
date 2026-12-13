@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The GitHub development test version, named so it is easy to tell apart from the Play version. -->
+<resources>
+    <string name="app_name">My Solar dev</string>
+</resources>

@@ -2366,6 +2366,8 @@
 
   /* ------------------------------------------------------------------ welcome and disclaimer */
 
+  var PRIVACY_URL = 'https://github.com/BDS2929/Solar-roof-app/blob/main/PRIVACY.md';
+
   /* Shown when the app opens until "Don't show this again" is ticked; also from Settings. */
   function showWelcome() {
     var hidden = getPref('welcomeHide') === '1';
@@ -2389,8 +2391,10 @@
       '<div class="notice warn" id="welcomeDisc">' + esc(S.DISCLAIMER) + '</div>' +
       '<label class="f" style="display:flex;gap:10px;align-items:center;margin-top:14px"><input type="checkbox" id="welcomeHide" style="width:auto"' + (hidden ? ' checked' : '') + '>' +
       '<span style="margin:0">Don\'t show this again</span></label>' +
-      '<button class="btn primary block" id="welcomeOk">I understand, continue</button>';
+      '<button class="btn primary block" id="welcomeOk">I understand, continue</button>' +
+      '<p class="muted small" style="text-align:center;margin-top:10px"><span class="a" id="welcomePrivacy">Privacy policy</span></p>';
     $('overlay').scrollTop = 0;
+    on('welcomePrivacy', 'click', function () { openLink(PRIVACY_URL); });
     on('welcomeOk', 'click', function () {
       setPref('welcomeHide', $('welcomeHide').checked ? '1' : '0');
       $('overlay').hidden = true;
@@ -2408,7 +2412,10 @@
   var FREE_UNTIL = '2027-01-31';
   function today() { return new Date().toISOString().slice(0, 10); }
   // Development builds can preview the paid screens before the free period ends (Settings).
-  function freePeriod() { return !!FREE_UNTIL && today() <= FREE_UNTIL && !(TEST_PURCHASES && getPref('previewPaid') === '1'); }
+  function freePeriod() {
+    if (STORE && !BILLING) return true;
+    return !!FREE_UNTIL && today() <= FREE_UNTIL && !(TEST_PURCHASES && getPref('previewPaid') === '1');
+  }
   function launchOn() { return !freePeriod() && LAUNCH.off > 0 && (!LAUNCH.ends || today() <= LAUNCH.ends); }
   function niceDate(d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }); }
   function dayAfter(d) { var t = new Date(d + 'T12:00:00'); t.setDate(t.getDate() + 1); return t.toISOString().slice(0, 10); }
@@ -2424,7 +2431,11 @@
     return 'Launch offer: ' + Math.round(LAUNCH.off * 100) + '% off everything' + (end ? ' until ' + end : '') + '.';
   }
   // Until Google Play Billing is added, every purchase is a test purchase: nothing is charged.
-  var TEST_PURCHASES = true;
+  // The Google Play version takes real payments through Google Play Billing; the GitHub version only test purchases.
+  var STORE = (function () { try { return !!(native && native.isStore && native.isStore()); } catch (e) { return false; } })();
+  var TEST_PURCHASES = !STORE;
+  // Google Play Billing not added yet: until it is, the Play version stays free (never shows a paywall).
+  var BILLING = false;
 
   /* What has been unlocked on this phone: free results left, and each roof paid for. */
   function wallet() {
@@ -2628,9 +2639,11 @@
       '<button class="btn block" id="setKey">Change API key</button>' +
       '<h3>Map check</h3><div class="diag">' + esc(diagnostics()) + '</div>' +
       '<p class="muted small" style="margin-top:16px">My Solar Project ' + esc(appVersion()) + '. Roof data © Google. PVGIS © European Union.</p>' +
-      (native && native.checkUpdate ? '<p class="muted small">The app looks for a new version each time it opens.</p><button class="btn block" id="setUpdate">Check for updates now</button>' : '');
+      '<button class="btn block" id="setPrivacy" style="margin-top:8px">Privacy policy</button>' +
+      (native && native.checkUpdate && !STORE ? '<p class="muted small">Development version: it looks for a new GitHub build each time it opens.</p><button class="btn block" id="setUpdate">Check for updates now</button>' : '');
     $('overlayBody').innerHTML = html;
     on('setUpdate', 'click', function () { native.checkUpdate(); });
+    on('setPrivacy', 'click', function () { openLink(PRIVACY_URL); });
     on('setAbout', 'click', showWelcome);
     on('setPreviewPaid', 'change', function () {
       setPref('previewPaid', $('setPreviewPaid').checked ? '1' : '0');

@@ -27,6 +27,13 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 
 ## Installing on your phone
 
+There are two versions, built from the same code:
+
+- **Development test version** (GitHub releases, `my-solar-project.apk`, shown on the phone as "My Solar dev", package `uk.solarroof.app`): updates itself from GitHub, and purchases are free test purchases.
+- **Google Play version** (`my-solar-project-play.aab`, package `uk.mysolarproject.app`): uploaded in Play Console and updated by Google Play only. Until Google Play Billing is added it stays completely free. The two can be installed side by side.
+
+Privacy policy: [PRIVACY.md](PRIVACY.md).
+
 Every push to `main` builds the app on GitHub. Open the **Releases** page of this repository on your Android phone, tap `my-solar-project.apk` under **Assets**, then open the download. Android asks you to allow installs from your browser the first time. Later builds install over the old one.
 
 The app checks this repository's latest release each time it opens. When there is a newer build it says so; tap **Update** and your browser downloads it, then open the download and tap **Update** (your settings are kept). Settings also has **Check for updates now**. The app never installs anything itself, so it needs no install permission.

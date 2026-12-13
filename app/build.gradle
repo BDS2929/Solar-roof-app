@@ -31,7 +31,26 @@ android {
         buildConfig true
     }
 
-    // One fixed key, so each new build installs over the previous one.
+    // Two versions from the same code:
+    //  dev  - the GitHub releases (development test version): updates itself from GitHub, test purchases.
+    //  play - the Google Play version: updated by Play, real purchases (Google Play Billing), App Bundle.
+    // Different package names, so both can be installed on the same phone.
+    flavorDimensions 'channel'
+    productFlavors {
+        dev {
+            dimension 'channel'
+            applicationId 'uk.solarroof.app'
+            buildConfigField 'boolean', 'STORE', 'false'
+        }
+        play {
+            dimension 'channel'
+            applicationId 'uk.mysolarproject.app'
+            buildConfigField 'boolean', 'STORE', 'true'
+        }
+    }
+
+    // One fixed key, so each new build installs over the previous one. For Google Play it is the upload key:
+    // Play re-signs the app with its own app signing key (Play App Signing).
     signingConfigs {
         shared {
             storeFile file('solar-roof.keystore')
