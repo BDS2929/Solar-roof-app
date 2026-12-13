@@ -1979,7 +1979,8 @@
     var ranked = faces.slice().sort(function (a, b) { return (b.good - a.good) || (b.specific - a.specific); });
     var list = [];
     ranked.forEach(function (f) {
-      (f.face.layout ? f.face.layout.panels : []).forEach(function (p, i) {
+      // within a zone, the panels to drop first come last (see Solar.keepOrder)
+      S.keepOrder(f.face.layout).forEach(function (i) {
         list.push({
           face: f, index: i, poly: f.face.panelPolys[i],
           google: f.googleAc ? f.shape.map(function (s) { return s * f.googleAc * W; }) : null,

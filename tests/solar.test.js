@@ -701,3 +701,22 @@ test('a hip end faces away from its two hips, not along the gutter', () => {
   const west = xyPts([[0, 8], [0, 0], [3, 4]]);
   assert.ok(angleDiff(S.facingFromDrawing(west, [south, north]), 270) < 1);
 });
+
+test('fewer panels: the one sticking out of the block goes first, then whole columns from the side', () => {
+  const pr = S.projection(LAT, LNG), K = 56.8;
+  const pts = [[297, 565], [580, 565], [775, 812], [297, 812]].map(([x, y]) => pr.toLL({ x: x / K, y: -y / K }));
+  const face = { points: pts, pitch: 35, azimuth: 180 };
+  const r = S.layoutFace(face, Object.assign({}, S.DEFAULTS));
+  assert.strictEqual(r.count, 9);
+  const order = S.keepOrder(r);
+  assert.strictEqual(order.length, 9);
+  const shape = (keep) => {
+    const rows = {};
+    order.slice(0, keep).forEach(i => { const q = r.rects[i]; const k = q[1].toFixed(1); (rows[k] = rows[k] || []).push(q[0]); });
+    return Object.keys(rows).sort((a, b) => a - b).map(k => rows[k].length);
+  };
+  assert.deepStrictEqual(shape(9), [5, 4]);
+  assert.deepStrictEqual(shape(8), [4, 4], 'the 9th panel (end of the gutter row) goes first');
+  assert.deepStrictEqual(shape(7), [4, 3], 'then the ridge-side panel of an end column');
+  assert.deepStrictEqual(shape(6), [3, 3], 'then the rest of that column');
+});

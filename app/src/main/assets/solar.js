@@ -704,6 +704,45 @@
   }
 
   /*
+   * The order to keep a zone's panels in when fewer are wanted (the panel-number slider): panels
+   * sticking out of the block shared by every row go first (for example the 5th panel of a 5 + 4
+   * layout, leaving 4 x 2), then whole columns from the side farthest from the middle of the block,
+   * the ridge-side panel of a column before the gutter-side one. Returns panel indices, the one to
+   * keep longest first.
+   */
+  function keepOrder(layout) {
+    var panels = (layout && layout.panels) || [], rects = (layout && layout.rects) || [];
+    var idx = panels.map(function (p, i) { return i; });
+    if (panels.length < 2 || rects.length !== panels.length) return idx;
+    var rows = {};
+    rects.forEach(function (r) {
+      var k = Math.round(r[1] * 20);   // rows by height up the slope, to 5 cm
+      var row = rows[k] = rows[k] || { lo: Infinity, hi: -Infinity };
+      row.lo = Math.min(row.lo, r[0]); row.hi = Math.max(row.hi, r[2]);
+    });
+    var lo = -Infinity, hi = Infinity, all = { lo: Infinity, hi: -Infinity };
+    Object.keys(rows).forEach(function (k) {
+      lo = Math.max(lo, rows[k].lo); hi = Math.min(hi, rows[k].hi);
+      all.lo = Math.min(all.lo, rows[k].lo); all.hi = Math.max(all.hi, rows[k].hi);
+    });
+    var common = lo < hi - 1e-6, mid = common ? (lo + hi) / 2 : (all.lo + all.hi) / 2;
+    function isOut(r) { return common && (r[0] < lo - 1e-3 || r[2] > hi + 1e-3) ? 1 : 0; }
+    // Of two columns as far from the middle, the one on the side the extra panels stuck out (usually
+    // the hip side) goes first, and a column goes completely before the next one starts.
+    var side = 0;
+    rects.forEach(function (r) { if (isOut(r)) side += (r[0] + r[2]) / 2 - mid; });
+    side = side < 0 ? -1 : 1;
+    var sc = rects.map(function (r) {
+      var c = (r[0] + r[2]) / 2 - mid;
+      return { out: isOut(r), dist: Math.round(Math.abs(c) * 100), near: c * side > 0 ? 1 : 0, v: r[1] };
+    });
+    idx.sort(function (a, b) {
+      return (sc[a].out - sc[b].out) || (sc[a].dist - sc[b].dist) || (sc[a].near - sc[b].near) || (sc[a].v - sc[b].v) || (a - b);
+    });
+    return idx;
+  }
+
+  /*
    * Makes a face's panels look like a real installation: the largest full rectangle of
    * panels if it keeps at least minShare of them (Google faces always use the rectangle,
    * as their outlines are irregular); otherwise the stepped layout without stubby part-rows
@@ -991,14 +1030,15 @@
     var kept = [];
     faces.forEach(function (f) {
       if (!f.layout) return;
-      var mine = [];
-      f.layout.panels.forEach(function (p) {
+      var mine = [], rects = f.layout.rects && f.layout.rects.length === f.layout.panels.length ? f.layout.rects : null;
+      f.layout.panels.forEach(function (p, j) {
         var q = p.corners.map(pr.toXY);
         for (var i = 0; i < kept.length; i++) if (quadsOverlap(q, kept[i])) return;
-        mine.push({ p: p, q: q });
+        mine.push({ p: p, q: q, r: rects ? rects[j] : null });
       });
       if (f.auto && mine.length < (minPanels || 1)) mine = [];
       f.layout.panels = mine.map(function (m) { return m.p; });
+      if (rects) f.layout.rects = mine.map(function (m) { return m.r; });   // keep the two lists in step
       f.layout.count = mine.length;
       mine.forEach(function (m) { kept.push(m.q); });
     });
@@ -1579,6 +1619,7 @@
     quadsOverlap: quadsOverlap,
     removeOverlaps: removeOverlaps,
     tidyBlock: tidyBlock,
+    keepOrder: keepOrder,
     finance: finance,
     bestSize: bestSize,
     idealBattery: idealBattery,
