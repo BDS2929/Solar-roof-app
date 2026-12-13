@@ -136,6 +136,31 @@
     return normAz(Math.atan2(nx, ny) / D2R);
   }
 
+  /*
+   * The bearing square to the zone edge that best matches a chosen direction: in practice the
+   * ridge or gutter line. Panel rows follow this so they run parallel to the ridge even when
+   * the direction was rounded (a "W" button gives 270 degrees on a roof that faces 264).
+   * Edges more than maxDiff degrees off are ignored; long edges count for more.
+   */
+  function edgeAlignedAzimuth(points, azimuth, maxDiff) {
+    maxDiff = maxDiff == null ? 30 : maxDiff;
+    if (!points || points.length < 3) return azimuth;
+    var c = centroidLL(points), pr = projection(c.lat, c.lng), xy = points.map(pr.toXY), best = null;
+    for (var i = 0; i < xy.length; i++) {
+      var a = xy[i], b = xy[(i + 1) % xy.length];
+      var ex = b.x - a.x, ey = b.y - a.y, len = Math.sqrt(ex * ex + ey * ey);
+      if (len < 0.5) continue;
+      [Math.atan2(ey, -ex), Math.atan2(-ey, ex)].forEach(function (rad) {
+        var n = normAz(rad / D2R);
+        var diff = Math.abs(((n - azimuth + 540) % 360) - 180);
+        if (diff > maxDiff) return;
+        var score = len * Math.cos(diff * D2R);
+        if (!best || score > best.score) best = { n: n, score: score };
+      });
+    }
+    return best ? best.n : azimuth;
+  }
+
   function compassName(az) {
     var names = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
     return names[Math.round(normAz(az) / 45) % 8];
@@ -167,7 +192,9 @@
 
     var pitch = clamp(face.pitch || 0, 0, 70);
     var cosP = Math.cos(pitch * D2R);
-    var A = (face.azimuth == null ? 180 : face.azimuth) * D2R;
+    var az0 = face.azimuth == null ? 180 : face.azimuth;
+    // Drawn zones: rows run parallel to the ridge/gutter edge, not to a rounded compass bearing.
+    var A = (face.auto || face.regions ? az0 : edgeAlignedAzimuth(pts, az0)) * D2R;
     var sinA = Math.sin(A), cosA = Math.cos(A);
     var c = centroidLL(pts), pr = projection(c.lat, c.lng);
     var xy = pts.map(pr.toXY);
@@ -681,6 +708,7 @@
     pointInPoly: pointInPoly,
     rectInPoly: rectInPoly,
     azimuthFromGutter: azimuthFromGutter,
+    edgeAlignedAzimuth: edgeAlignedAzimuth,
     compassName: compassName,
     compassShort: compassShort,
     layoutFace: layoutFace,

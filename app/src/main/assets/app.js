@@ -883,7 +883,7 @@
       }).join('') + '</div>' +
       '<div class="slider-head" style="margin-top:8px"><span class="muted small">Exact direction</span><b id="azVal">' + f.azimuth + '° ' + S.compassName(f.azimuth) + '</b></div>' +
       '<input type="range" id="az" min="0" max="359" step="1" value="' + f.azimuth + '">' +
-      '<p class="muted small">' + (f.auto ? 'Panels are laid in rows square to this direction.' : 'Worked out from the gutter, the first two corners you drew.') + ' The white arrow on the map points downhill.</p>' +
+      '<p class="muted small">' + (f.auto ? 'Panels are laid in rows square to this direction.' : 'Worked out from the gutter, the first two corners you drew. The buttons snap to the roof\'s real bearing, and panel rows always run parallel to the ridge or gutter edge you drew.') + ' The white arrow on the map points downhill.</p>' +
       '<h3>Roof pitch</h3>' +
       '<div class="chips">' + pitchPresets.map(function (p) {
         return '<button class="chip' + (Math.abs(f.pitch - p[1]) < 0.5 ? ' on' : '') + '" data-pitch="' + p[1] + '">' + p[0] + ' ' + p[1] + '°</button>';
@@ -904,7 +904,12 @@
       '<button class="btn block danger" id="delFace">Remove this zone</button>', { keepScroll: true });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-az]'), function (b) {
-      b.addEventListener('click', function () { f.azimuth = +b.getAttribute('data-az'); refreshFace(); });
+      b.addEventListener('click', function () {
+        var chosen = +b.getAttribute('data-az');
+        // Drawn zones: use the roof's real bearing, square to the ridge/gutter edge nearest this direction.
+        f.azimuth = Math.round(f.auto ? chosen : S.edgeAlignedAzimuth(f.points, chosen, 30));
+        refreshFace();
+      });
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
       b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });

@@ -293,8 +293,32 @@ test('hipped half-roof (user screenshot) takes a 4 x 2 block like the neighbour'
   const r = S.layoutFace({ points: pts, pitch: 35, azimuth: az }, Object.assign({}, S.DEFAULTS));
   assert.strictEqual(r.count, 8);
   assert.strictEqual(r.orientation, 'portrait');
-  // one clean block: 2 rows of 4
-  const A = az * Math.PI / 180;
+  // one clean block: 2 rows of 4 (measured along the axis the layout uses)
+  const A = S.edgeAlignedAzimuth(pts, az) * Math.PI / 180;
   const rows = new Set(r.panels.map(p => { const q = pr.toXY(p.center); return (-q.x * Math.sin(A) - q.y * Math.cos(A)).toFixed(2); }));
   assert.strictEqual(rows.size, 2);
+});
+
+test('rows follow the ridge of a drawn zone even with a rounded compass direction', () => {
+  // West-facing slope from the user's screenshot: ridge turned about 6 degrees off north (28.5 px per metre)
+  const pr = S.projection(LAT, LNG), K = 28.5;
+  const pts = [[490, 915], [557, 922], [522, 1240], [467, 1160]].map(([x, y]) => pr.toLL({ x: x / K, y: -y / K }));
+  const ridgeBearing = Math.atan2((522 - 557) / K, -(1240 - 922) / K) * 180 / Math.PI;   // along the ridge, going south
+  const square = ((ridgeBearing + 90) % 360 + 360) % 360;                                // west-ish normal
+  const aligned = S.edgeAlignedAzimuth(pts, 270);
+  assert.ok(Math.abs(aligned - square) < 0.5, `aligned ${aligned} vs ridge normal ${square}`);
+  assert.ok(Math.abs(aligned - 270) > 3);
+  const r = S.layoutFace({ points: pts, pitch: 35, azimuth: 270 }, Object.assign({}, S.DEFAULTS));
+  assert.ok(r.count >= 3);
+  // the long sides of the panels run parallel to the ridge
+  const c = r.panels[0].corners.map(pr.toXY);
+  const e1 = Math.atan2(c[1].x - c[0].x, c[1].y - c[0].y) * 180 / Math.PI;
+  const diff = Math.abs(((e1 - ridgeBearing + 540) % 180 + 180) % 180);
+  assert.ok(Math.min(diff, 180 - diff) < 0.5, `panel edge ${e1} vs ridge ${ridgeBearing}`);
+});
+
+test('a direction far from any edge is left as chosen', () => {
+  const pts = face(180, 10, 5);
+  assert.strictEqual(S.edgeAlignedAzimuth(pts, 135), 135);
+  assert.ok(Math.abs(S.edgeAlignedAzimuth(pts, 170) - 180) < 0.01);
 });
