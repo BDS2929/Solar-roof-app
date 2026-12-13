@@ -137,15 +137,16 @@
 
   function sheet(html, opts) {
     var el = $('sheet');
-    el.classList.remove('hidden');
+    el.classList.remove('hidden', 'stepping');
     if (opts && opts.collapse) el.classList.add('collapsed');
     else if (!(opts && opts.keepCollapsed)) el.classList.remove('collapsed');
     updateGrab();
     showCross(state.mode === 'drawing');
     $('sheetBody').innerHTML = html;
     if (!(opts && opts.keepScroll)) $('sheetBody').scrollTop = 0;
+    updateSteps();
   }
-  function hideSheet() { $('sheet').classList.add('hidden'); showCross(false); }
+  function hideSheet() { $('sheet').classList.add('hidden'); showCross(false); updateSteps(); }
   $('grab').addEventListener('click', function () {
     var el = $('sheet');
     el.classList.toggle('collapsed');
@@ -170,6 +171,46 @@
   }
 
   /* ------------------------------------------------------------------ setup / maps loading */
+
+  /* Small line icons (24×24, drawn in the colour of the text around them). */
+  var ICONS = {
+    panels: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 12h18M9 5v14M15 5v14"/>',
+    money: '<path d="M16.5 7.5A4 4 0 0 0 9 9.5V19"/><path d="M6 13h8M6 19h12"/>',
+    battery: '<rect x="2.5" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M6.5 10v4M10 10v4"/>',
+    report: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+    map: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+    photo: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
+    house: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-5.5h4V20"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    flip: '<path d="M7 20V4M3.5 7.5 7 4l3.5 3.5M17 4v16M13.5 16.5 17 20l3.5-3.5"/>',
+    move: '<path d="M12 3v18M3 12h18M9.5 5.5 12 3l2.5 2.5M9.5 18.5 12 21l2.5-2.5M5.5 9.5 3 12l2.5 2.5M18.5 9.5 21 12l-2.5 2.5"/>',
+    trash: '<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+    bolt: '<path d="M13 2.5 4.5 14H11l-1 7.5L18.5 10H12z"/>',
+    chart: '<path d="M3 20.5h18M6 17v-6M10.5 17V6M15 17v-4M19.5 17V8"/>',
+    car: '<path d="M3.5 16.5V13l2-5a2 2 0 0 1 1.9-1.3h9.2a2 2 0 0 1 1.9 1.3l2 5v3.5z"/><path d="M3.5 13h17"/><circle cx="7.5" cy="16.5" r="1.8"/><circle cx="16.5" cy="16.5" r="1.8"/>',
+    zone: '<path d="M4 18.5 7.5 6l10 2.5 2.5 10z"/>'
+  };
+  function ico(name, cls) {
+    return '<svg class="ico' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+  }
+
+  /* Where the user is: Find → Draw → Results, a small bar under the search bar (touches go through to the map). */
+  function updateSteps() {
+    var el = $('steps');
+    if (!el) return;
+    var m = state.mode;
+    var k = m === 'results' || m === 'paywall' ? 3 : (m === 'picked' || m === 'drawing' || m === 'face' || m === 'align') ? 2 : 1;
+    el.innerHTML = ['Find', 'Draw', 'Results'].map(function (t, i) {
+      var c = i + 1 < k ? 'done' : i + 1 === k ? 'on' : '';
+      return (i ? '<span class="sep"></span>' : '') + '<span class="s ' + c + '"><i>' + (i + 1 < k ? '✓' : i + 1) + '</i>' + t + '</span>';
+    }).join('');
+    el.hidden = false;
+  }
 
   /* The app's logo (a black house in front of a yellow sun, a solar panel on its roof), inline so it needs no file. */
   function logo(size) {
@@ -467,7 +508,7 @@
     sheet(
       '<h2>Check this roof</h2>' +
       '<p class="muted small" id="pickAddr">' + (label ? esc(label) : 'Finding the address… (' + fmt(p.lat, 5) + ', ' + fmt(p.lng, 5) + ')') + '</p>' +
-      '<div class="row"><button class="btn primary grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
+      '<div class="row"><button class="btn primary grow" id="goManual">' + ico('map') + 'Draw on the map</button><button class="btn grow" id="goPhoto">' + ico('photo') + 'Draw on a photo</button></div>' +
       '<p class="muted small" style="margin-top:10px">Draw each slope of the roof, on the satellite map or on a photo of the roof from the street or garden. Either way the zone is placed on both, so you see the panels on the map and on your photo.</p>'
     );
     on('goManual', 'click', startTrace);
@@ -492,7 +533,7 @@
 
   function resetAnalysis() {
     clearLayer('pick'); clearLayer('draw'); clearLayer('faces'); clearLayer('clip');
-    state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0; state.nEdit = false;
+    state.google = null; state.faces = []; state.drawPts = []; state.source = null; state.editing = -1; state.n = 0; state.nEdit = false; state.rTab = 'panels';
     state.shift = { e: 0, n: 0 }; state.clip = null; state.drawTarget = 'face'; state.paidPlace = null;
   }
 
@@ -924,9 +965,9 @@
       '<span class="muted small">' + plural(n, 'corner') + '</span></div>' +
       '<p class="small" style="margin:6px 0 10px">' + tip + '</p>' +
       '<div class="row">' +
-      '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
+      '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>' + ico('undo') + 'Undo</button>' +
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
-      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
+      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + ico('check') + (clip || obs ? 'Done' : 'Finish zone') + '</button>' +
       '</div>' +
       '<p class="muted small" style="margin-top:8px"><b>Tap</b> a corner on the map to place it, or <b>press and hold</b> for a magnifier, slide to the exact spot and lift your finger. Pinch to zoom in close. A green magnifier means it will snap to a corner you already drew.</p>');
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
@@ -1084,7 +1125,7 @@
     var lost = obs.length && f.layout && f.layout.freeCount != null ? f.layout.freeCount - f.layout.count : 0;
     return '<h3>Obstacles</h3>' +
       '<p class="muted small">Mark anything the panels must avoid: a roof window, chimney or dormer as an area, a vent pipe, flue or aerial as a dot.</p>' +
-      '<div class="row"><button class="btn grow" id="obsArea">＋ Area</button><button class="btn grow" id="obsDot">＋ Dot</button></div>' +
+      '<div class="row"><button class="btn grow" id="obsArea">' + ico('plus') + 'Area</button><button class="btn grow" id="obsDot">' + ico('plus') + 'Dot</button></div>' +
       '<button class="btn block" id="obsPhoto" style="margin-top:8px">' + (f.photo && f.photo.fit ? 'Open the roof photo' : 'Use a photo of this roof') + '</button>' +
       '<p class="muted small">With a photo from the street or garden you can see the panels on your real roof and mark obstacles on it.</p>' +
       (obs.length ? '<p class="muted small">' + [areas ? plural(areas, 'area') : '', dots ? plural(dots, 'dot') : ''].filter(Boolean).join(' and ') +
@@ -1595,7 +1636,7 @@
   function chooseAnother() {
     sheet('<h2>Add another zone</h2>' +
       '<p class="muted small">Draw the next roof slope on the satellite map, or outline it on a photo first.</p>' +
-      '<div class="row"><button class="btn grow" id="anMap">On the map</button><button class="btn primary grow" id="anPhoto">On a photo</button></div>' +
+      '<div class="row"><button class="btn grow" id="anMap">' + ico('map') + 'On the map</button><button class="btn primary grow" id="anPhoto">' + ico('photo') + 'On a photo</button></div>' +
       '<button class="btn ghost block" id="anBack" style="margin-top:8px">Back</button>');
     on('anMap', 'click', startTrace);
     on('anPhoto', 'click', startFromPhoto);
@@ -1636,7 +1677,7 @@
       '<canvas id="matchThumb" style="width:132px;height:96px;border-radius:10px;flex:none;background:#000"></canvas>' +
       '<p class="small grow" style="margin:0">Tap <b>corner ' + (n + 1) + '</b>, ' + what + ', shown on your photo, on the map. Press and hold for a magnifier.</p></div>' +
       '<div class="row">' +
-      '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
+      '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>' + ico('undo') + 'Undo</button>' +
       '<button class="btn ghost grow" id="cancel">Cancel</button>' +
       (n >= 4 && n < total ? '<button class="btn grow" id="fillRest">Place the rest from the photo</button>' : '') +
       '</div>' +
@@ -1757,8 +1798,8 @@
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
-      '<button class="btn block" id="flipDir" style="margin-top:10px">⇅ Wrong way? Flip: it slopes down to the ' + S.compassName((f.azimuth + 180) % 360).toLowerCase() + '</button>' +
-      '<button class="btn block" id="adjust" style="margin-top:8px">Adjust the zone: move, add or delete corners</button>' +
+      '<button class="btn block" id="flipDir" style="margin-top:10px">' + ico('flip') + 'Wrong way? Flip: it slopes down to the ' + S.compassName((f.azimuth + 180) % 360).toLowerCase() + '</button>' +
+      '<button class="btn block" id="adjust" style="margin-top:8px">' + ico('move') + 'Adjust the zone: move, add or delete corners</button>' +
       (advancedLevel() ? orientChoice(f) + layoutChoice(f) : '') +
       shapeSection(f) +
       obstacleSection(f) +
@@ -1783,10 +1824,10 @@
         }).join('') + '</div>' +
         '<p class="muted small">Space kept clear between the panels and the edges you drew. Many installers keep about 30 cm or more from roof edges; yours will confirm on the survey.</p>') +
       '<div class="row" style="margin-top:12px">' +
-      '<button class="btn grow" id="another">Add another zone</button>' +
-      '<button class="btn primary grow" id="results">See results</button>' +
+      '<button class="btn grow" id="another">' + ico('plus') + 'Add another zone</button>' +
+      '<button class="btn primary grow" id="results">' + ico('chart') + 'See results</button>' +
       '</div>' +
-      '<button class="btn block danger" id="delFace">Remove this zone</button>', { keepScroll: true });
+      '<button class="btn block danger" id="delFace">' + ico('trash') + 'Remove this zone</button>', { keepScroll: true });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-az]'), function (b) {
       b.addEventListener('click', function () {
@@ -2033,7 +2074,7 @@
     var pl = panelList(), list = pl.list;
     if (!list.length) {
       sheet('<h2>No panels fit</h2><div class="notice warn">None of the zones has room for a panel with the current panel size and edge gap.</div>' +
-        '<button class="btn primary block" id="another">Add another zone</button><button class="btn block ghost" id="newSearch">New search</button>');
+        '<button class="btn primary block" id="another">' + ico('plus') + 'Add another zone</button><button class="btn block ghost" id="newSearch">' + ico('search') + 'New search</button>');
       on('another', 'click', startTraceAnother);
       on('newSearch', 'click', newSearch);
       return;
@@ -2078,11 +2119,11 @@
     var maxN = list.length;
 
     var rec = placeRecord(wallet());
-    var html =
-      (freePeriod() ? '<div class="notice" style="margin-bottom:10px">Free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</div>' : '') +
-      (!freePeriod() && rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
-      '<div class="seg" style="margin-bottom:10px"><button id="viewRoof" class="on">Satellite</button><button id="viewPhoto">Photo</button></div>' +
-      '<div class="stats">' +
+    var tab = state.rTab || 'panels';
+    var TABS = [['panels', 'Panels'], ['money', 'Money'], ['battery', 'Battery'], ['report', 'Report']];
+    // Stays at the top while the page scrolls: the three key numbers (tap panels for − / +) and the tabs.
+    var head =
+      '<div class="rhead"><div class="stats">' +
       '<button class="stat sun tap' + (state.nEdit ? ' on' : '') + '" id="nTile" aria-label="Change the number of panels"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span><i class="edit">' + (state.nEdit ? '✕' : '±') + '</i></button>' +
       '<div class="stat"><b>' + fmt(fin.generation) + '</b><span>kWh a year</span></div>' +
       '<div class="stat good"><b>' + (fin.payback ? fmt(fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div>' +
@@ -2091,20 +2132,24 @@
         '<button id="nMinus" aria-label="One panel fewer"' + (n <= 1 ? ' disabled' : '') + '>−</button>' +
         '<div class="mid"><b>' + plural(n, 'panel') + '</b><span>' + fmt(kwp, 1) + ' kWp · ' + money(fin.cost) + '</span></div>' +
         '<button id="nPlus" aria-label="One panel more"' + (n >= maxN ? ' disabled' : '') + '>+</button></div>' : '') +
-
-
-      '<div class="row" style="margin-top:8px">' +
+      '<div class="tabs" role="tablist">' + TABS.map(function (t) {
+        return '<button role="tab" data-rtab="' + t[0] + '" aria-selected="' + (t[0] === tab) + '"' + (t[0] === tab ? ' class="on"' : '') + '>' + ico(t[0]) + t[1] + '</button>';
+      }).join('') + '</div></div>';
+    function pane(id, body) { return '<div class="pane" data-pane="' + id + '"' + (id === tab ? '' : ' hidden') + '>' + body + '</div>'; }
+    var html = head +
+      pane('panels',
+      '<div class="seg" style="margin:2px 0 10px"><button id="viewRoof" class="on">' + ico('map') + 'Satellite</button><button id="viewPhoto">' + ico('photo') + 'Photo</button></div>' +
+      '<div class="row">' +
       (state.faces.some(function (f) { return f.auto; }) ? '<button class="btn grow" id="alignBtn">Line up with the photo</button>' : '') +
-      '<button class="btn grow" id="clipBtn">' + (state.clip ? 'Redraw my house' : 'Only my house') + '</button>' +
+      '<button class="btn grow" id="clipBtn">' + ico('house') + (state.clip ? 'Redraw my house' : 'Only my house') + '</button>' +
       '</div>' +
       (state.clip ? '<p class="muted small">Panels are kept inside your house outline (white dashes). <span class="a" id="clipClear">Use the whole building</span></p>' : '') +
       '<div class="slider-head" style="margin-top:10px"><span class="muted small">Number of panels (max ' + maxN + ')</span><b id="nVal">' + n + '</b></div>' +
       '<input type="range" id="nSlider" min="1" max="' + maxN + '" step="1" value="' + n + '">' +
       suggestionChips(recommended, best.quickest ? best.quickest.n : 0, maxN, n) +
-
       '<p class="muted small">On the map, panel colour shows sun: yellow best, orange weaker. Faint panels are spare spaces not counted. Tap a zone (on the map or in the list) to change its direction or pitch, or remove it.' +
       (pl.good < list.length ? ' North-facing and other weak faces are left out of the recommended size.' : '') + '</p>' +
-      '<h3>Zones</h3><div class="card">' +
+      '<h3>' + ico('zone') + 'Zones</h3><div class="card">' +
       faceRows.map(function (r) {
         var pct = Math.round(r.factor * 100);
         var col = pct >= 90 ? 'var(--good)' : pct >= 75 ? 'var(--sun)' : pct >= 60 ? 'var(--warn)' : 'var(--bad)';
@@ -2117,12 +2162,13 @@
       }).join('') + '</div>' +
       '<p class="muted small">% = sunlight this direction and pitch gets compared with the best possible (south, about ' +
       S.bestOrientation(pl.faces[0].lat, settings.systemLoss).tilt + '°) at this location.</p>' +
-
-      levelSwitch() +
-      (advancedLevel() ? usageCard(fin) + carCard(fin, gen, kwp, mo) : standardCard(fin)) +
-      '<h3>Month by month</h3>' + monthlyChart(fin.monthly) +
-
-      '<h3>Money</h3><div class="card">' +
+      '<h3>' + ico('chart') + 'Month by month</h3>' + monthlyChart(fin.monthly) +
+      '<div class="row" style="margin-top:16px">' +
+      '<button class="btn grow" id="another">' + ico('plus') + 'Add a zone</button>' +
+      '<button class="btn grow" id="newSearch">' + ico('search') + 'New search</button>' +
+      '</div>') +
+      pane('money',
+      '<h3>' + ico('money') + 'Costs and savings</h3><div class="card">' +
       line('System cost', money(fin.cost) + (fin.batteryCost ? '<div class="muted small">panels ' + money(fin.pvCost) + ' + battery ' + money(fin.batteryCost) + '</div>' : '')) +
       line('Saving in year one', money(fin.savingYear1) + '<div class="muted small">bills ' + money(fin.billSaving) + ' + export ' + money(fin.exportIncome) + '</div>') +
       line('Electricity bill', money(fin.billBefore) + ' → ' + money(fin.billAfter) + '<div class="muted small">a year, before export payments</div>') +
@@ -2133,29 +2179,34 @@
       '</div>' +
       '<p class="muted small">Electricity ' + settings.importPrice + 'p' + (settings.offPeak ? ' (night ' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + ')' : '') + ', export ' + settings.exportPrice + 'p, ' +
       money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. ' + (advancedLevel() ? '<span class="a" id="editAssump">Change</span>' : 'Standard figures.') + '</p>' +
-
-      batteryCard(gen, kwp, mo) +
-
-      '<h3>Estimates, kWh a year</h3><div class="card">' +
+      (advancedLevel() ? usageCard(fin) + carCard(fin, gen, kwp, mo) : standardCard(fin)) +
+      levelSwitch()) +
+      pane('battery', batteryCard(gen, kwp, mo).replace('<h3>Battery</h3>', '')) +
+      pane('report',
+(freePeriod() ? '<div class="notice" style="margin-bottom:10px">Free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</div>' : '') +
+      (!freePeriod() && rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
+      '<div class="card"><div class="repcard">' + '<span class="wi">' + ico('report') + '</span>' +
+      '<div class="grow"><b>Your PDF report</b><div class="muted small">The roof and panel layout, yearly and monthly output, costs, savings, payback and battery, with the disclaimer. Ready to share with installers.</div></div></div></div>' +
+      '<button class="btn primary block" id="pdfReport" style="margin-top:10px">' + ico('report') + (reportUnlocked() ? 'Create a PDF report' : 'Add the PDF report · ' + priceTag('report')) + '</button>' +
+      '<h3>' + ico('sun') + 'Estimates, kWh a year</h3><div class="card">' +
       (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for drawn zones</span>') : '') +
       line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">offline</span>')) +
       line('Built-in sun model<div class="muted small">hourly sun path, no shading</div>', fmt(S.sum(genB))) +
       '</div>' +
       '<p class="muted small">Money figures use the ' + method + ' estimate.' +
       (state.google ? ' Google imagery: ' + esc(state.google.imageryQuality || '') + (state.google.imageryDate ? ', ' + state.google.imageryDate : '') + '.' : '') + '</p>' +
-
-      '<button class="btn primary block" id="pdfReport" style="margin-top:12px">' + (reportUnlocked() ? 'Create a PDF report' : 'Add the PDF report · ' + priceTag('report')) + '</button>' +
-      '<div class="row" style="margin-top:8px">' +
-      '<button class="btn grow" id="another">Add a zone</button>' +
-      '<button class="btn grow" id="newSearch">New search</button>' +
-      '</div>' +
-      '<p class="muted small" style="margin-top:12px">An estimate to compare roofs, not a quote. An MCS-certified installer survey confirms the roof, wiring and any planning limits.</p>';
+      '<p class="muted small" style="margin-top:12px">An estimate to compare roofs, not a quote. An MCS-certified installer survey confirms the roof, wiring and any planning limits.</p>');
 
     sheet(html, opts);
 
-    on('nTile', 'click', function () { state.nEdit = !state.nEdit; showResults({ keepScroll: true }); });
-    on('nMinus', 'click', function () { state.n = Math.max(1, n - 1); showResults({ keepScroll: true }); });
-    on('nPlus', 'click', function () { state.n = Math.min(maxN, n + 1); showResults({ keepScroll: true }); });
+    // the − / + also work with the sheet lowered, so the panels can be watched changing on the roof
+    $('sheet').classList.toggle('stepping', !!state.nEdit);
+    on('nTile', 'click', function () { state.nEdit = !state.nEdit; showResults({ keepScroll: true, keepCollapsed: true }); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-rtab]'), function (b) {
+      b.addEventListener('click', function () { showTab(b.getAttribute('data-rtab')); });
+    });
+    on('nMinus', 'click', function () { state.n = Math.max(1, n - 1); showResults({ keepScroll: true, keepCollapsed: true }); });
+    on('nPlus', 'click', function () { state.n = Math.min(maxN, n + 1); showResults({ keepScroll: true, keepCollapsed: true }); });
     on('nSlider', 'input', function () { $('nVal').textContent = $('nSlider').value; });
     on('nSlider', 'change', function () { state.n = +$('nSlider').value; showResults({ keepScroll: true }); });
     Array.prototype.forEach.call(document.querySelectorAll('[data-n]'), function (b) {
@@ -2212,6 +2263,18 @@
     });
   }
 
+  /* Results tabs switch in place, without working the figures out again. */
+  function showTab(id) {
+    state.rTab = id;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-rtab]'), function (x) {
+      var on = x.getAttribute('data-rtab') === id;
+      x.classList.toggle('on', on); x.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-pane]'), function (p) { p.hidden = p.getAttribute('data-pane') !== id; });
+    $('sheetBody').scrollTop = 0;
+    if ($('sheet').classList.contains('collapsed')) { $('sheet').classList.remove('collapsed'); updateGrab(); }
+  }
+
   function suggestionChips(recommended, quickest, maxN, n) {
     var chips = [], seen = {};
     function add(count, label) {
@@ -2231,7 +2294,7 @@
       ? fmt(fin.carUse) + ' kWh<div class="muted small">' + fmt(settings.carKwh, 1) + ' kWh × ' + plural(settings.carCharges, 'charge') + ' a week, ' +
         hhmm(settings.carStart) + '–' + hhmm(settings.carEnd) + (settings.carSolar ? ', follows spare solar' : '') + '</div>'
       : '<span class="muted">none</span>';
-    return '<h3>Your energy use</h3><div class="card">' +
+    return '<h3>' + ico('bolt') + 'Your energy use</h3><div class="card">' +
       line('Home', fmt(fin.houseUse) + ' kWh') +
       line('Car charging', carText) +
       line('Heat pump', settings.heatPump ? fmt(fin.heatPumpUse) + ' kWh<div class="muted small">mostly October to April</div>' : '<span class="muted">none</span>') +
@@ -2239,13 +2302,13 @@
         ? settings.importPrice + 'p day<div class="muted small">' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + '</div>'
         : settings.importPrice + 'p all day') +
       line('Total a year', fmt(fin.totalUse) + ' kWh') +
-      '</div><button class="btn block ghost" id="usageBtn" style="margin-top:8px">Change your energy use (car, heat pump, night rate)</button>';
+      '</div><button class="btn block ghost" id="usageBtn" style="margin-top:8px">' + ico('bolt') + 'Change your energy use (car, heat pump, night rate)</button>';
   }
 
   /* Standard or Advanced, right in the results. */
   function levelSwitch() {
     var adv = advancedLevel();
-    return '<h3>Level of detail</h3><div class="seg" style="margin-bottom:6px"><button data-level="standard"' + (adv ? '' : ' class="on"') + '>Standard</button>' +
+    return '<h3>' + ico('panels') + 'Level of detail</h3><div class="seg" style="margin-bottom:6px"><button data-level="standard"' + (adv ? '' : ' class="on"') + '>Standard</button>' +
       '<button data-level="advanced"' + (adv ? ' class="on"' : '') + '>Advanced</button></div>' +
       '<p class="muted small" style="margin-top:0">' + (adv
         ? 'Advanced: your own energy use, car, heat pump, tariff, costs and panels.'
@@ -2254,7 +2317,7 @@
 
   /* The figures Standard uses, in place of the energy-use and car cards. */
   function standardCard(fin) {
-    return '<h3>Typical UK home</h3><div class="card">' +
+    return '<h3>' + ico('house') + 'Typical UK home</h3><div class="card">' +
       line('Electricity use', fmt(settings.annualUse) + ' kWh a year<div class="muted small">Ofgem typical household</div>') +
       line('Electricity price', settings.importPrice + 'p per kWh<div class="muted small">Ofgem price cap, all day</div>') +
       line('Export payment', settings.exportPrice + 'p per kWh') +
@@ -2273,7 +2336,7 @@
       [settings.offPeak ? 'Grid, night rate' : 'Grid, night', settings.offPeak ? c.gridNight : 0, '#4DD4FF'],
       [settings.offPeak ? 'Grid, day rate' : 'Grid', c.gridDay, '#7D879E']
     ].filter(function (p) { return p[1] > 0.5; });
-    var html = '<h3>Where the car\'s charging comes from</h3><div class="card">' +
+    var html = '<h3>' + ico('car') + 'Where the car\'s charging comes from</h3><div class="card">' +
       '<div class="split">' + parts.map(function (p) { return '<i style="width:' + (p[1] / t * 100) + '%;background:' + p[2] + '"></i>'; }).join('') + '</div>' +
       parts.map(function (p) {
         return line('<span class="dot" style="display:inline-block;background:' + p[2] + ';margin-right:6px;vertical-align:-1px"></span>' + p[0], fmt(p[1]) + ' kWh <span class="muted small">' + pc(p[1]) + '</span>');
@@ -2347,7 +2410,7 @@
     if (inc && Math.abs(inc - b.kwh) < 0.01) {
       html += '<button class="btn block ghost" id="batRemove" style="margin-top:8px">Take the battery out of the figures</button>';
     } else {
-      html += '<button class="btn block" id="batAdd" data-kwh="' + b.kwh + '" style="margin-top:8px">Include this ' + fmt(b.kwh, 1) + ' kWh battery in the figures</button>' +
+      html += '<button class="btn block" id="batAdd" data-kwh="' + b.kwh + '" style="margin-top:8px">' + ico('battery') + 'Include this ' + fmt(b.kwh, 1) + ' kWh battery in the figures</button>' +
         (inc ? '<p class="muted small">The figures above currently include a ' + fmt(inc, 1) + ' kWh battery. <span class="a" id="batRemove">Take it out</span></p>' : '');
     }
     return html;
@@ -2413,23 +2476,46 @@
   function line(k, v) { return '<div class="line"><span>' + k + '</span><span class="v">' + v + '</span></div>'; }
 
   function monthlyChart(months) {
-    var w = 340, h = 130, pad = 18, bw = (w - pad) / 12;
-    var max = 0;
+    var w = 340, h = 156, left = 30, bottom = 20, top = 16, bw = (w - left) / 12;
+    var max = 1;
     months.forEach(function (m) { max = Math.max(max, m.gen, m.use); });
-    max = max || 1;
-    var y = function (v) { return h - 18 - (v / max) * (h - 30); };
-    var out = '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '">';
+    // a tidy scale: three gridlines at round numbers
+    var raw = max / 3, mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), f = raw / mag;
+    var step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag, scale = step * 3;
+    var base = h - bottom;
+    var y = function (v) { return base - (v / scale) * (base - top); };
+    function bar(x, yt, bwi, fill, round) {
+      var r = Math.min(4, bwi / 2, Math.max(0, base - yt));
+      if (base - yt < 0.5) return '';
+      return '<path d="M' + x + ',' + base + 'V' + (yt + (round ? r : 0)) + (round ? 'Q' + x + ',' + yt + ' ' + (x + r) + ',' + yt + 'H' + (x + bwi - r) + 'Q' + (x + bwi) + ',' + yt + ' ' + (x + bwi) + ',' + (yt + r) : 'H' + (x + bwi)) +
+        'V' + base + 'Z" fill="' + fill + '"/>';
+    }
+    var out = '<svg class="chart" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Solar output and your use, month by month">' +
+      '<defs><linearGradient id="gSun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD25E"/><stop offset="1" stop-color="#F59E0B"/></linearGradient></defs>';
+    for (var g = 0; g <= 3; g++) {
+      var gy = y(step * g);
+      out += '<line x1="' + left + '" x2="' + w + '" y1="' + gy + '" y2="' + gy + '" stroke="rgba(255,255,255,' + (g ? '.08' : '.2') + ')"' + (g ? ' stroke-dasharray="3 4"' : '') + '/>' +
+        '<text x="' + (left - 6) + '" y="' + (gy + 3.5) + '" font-size="9" fill="#9AA6BF" text-anchor="end">' + fmt(step * g) + '</text>';
+    }
+    var best = 0;
+    months.forEach(function (m, i) { if (m.gen > months[best].gen) best = i; });
+    var pts = [];
     months.forEach(function (m, i) {
-      var x = pad + i * bw + 3, bwi = bw - 6;
-      out += '<rect x="' + x + '" y="' + y(m.gen) + '" width="' + bwi + '" height="' + (h - 18 - y(m.gen)) + '" rx="3" fill="rgba(255,176,32,0.35)"/>';
-      out += '<rect x="' + x + '" y="' + y(m.selfUse) + '" width="' + bwi + '" height="' + (h - 18 - y(m.selfUse)) + '" rx="3" fill="#FFB020"/>';
-      out += '<line x1="' + (x - 1) + '" x2="' + (x + bwi + 1) + '" y1="' + y(m.use) + '" y2="' + y(m.use) + '" stroke="#4DD4FF" stroke-width="2"/>';
-      out += '<text x="' + (x + bwi / 2) + '" y="' + (h - 4) + '" font-size="9.5" fill="#9AA6BF" text-anchor="middle">' + S.MONTHS[i][0] + '</text>';
+      var x = left + i * bw + 4, bwi = bw - 8, cx = x + bwi / 2;
+      var exported = m.gen - m.selfUse > m.gen * 0.02;
+      out += bar(x, y(m.gen), bwi, 'rgba(255,176,32,.30)', true);
+      out += bar(x, y(m.selfUse), bwi, 'url(#gSun)', !exported);
+      pts.push([cx, y(m.use)]);
+      out += '<text x="' + cx + '" y="' + (h - 5) + '" font-size="9" text-anchor="middle" fill="' + (i === best ? '#FFB020' : '#9AA6BF') + '"' + (i === best ? ' font-weight="700"' : '') + '>' + S.MONTHS[i] + '</text>';
     });
-    out += '<text x="0" y="10" font-size="9.5" fill="#9AA6BF">' + fmt(max) + ' kWh</text></svg>';
-    return out + '<div class="legend"><span><i style="background:#FFB020"></i>used at home</span>' +
+    var bx = left + best * bw + bw / 2;
+    out += '<text x="' + bx + '" y="' + (y(months[best].gen) - 5) + '" font-size="9.5" font-weight="700" fill="#FFB020" text-anchor="middle">' + fmt(months[best].gen) + '</text>';
+    out += '<polyline points="' + pts.map(function (p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ') + '" fill="none" stroke="#4DD4FF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+    out += pts.map(function (p) { return '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.3" fill="#4DD4FF"/>'; }).join('');
+    out += '<text x="' + left + '" y="9" font-size="9" fill="#9AA6BF">kWh</text></svg>';
+    return out + '<div class="legend"><span><i style="background:linear-gradient(#FFD25E,#F59E0B)"></i>used at home</span>' +
       '<span><i style="background:rgba(255,176,32,.35)"></i>exported</span>' +
-      '<span><i style="background:#4DD4FF;height:3px"></i>your use</span></div>';
+      '<span><i class="ln"></i>your use</span></div>';
   }
 
   /* ------------------------------------------------------------------ welcome and disclaimer */
@@ -2437,16 +2523,19 @@
   var PRIVACY_URL = 'https://github.com/BDS2929/Solar-roof-app/blob/main/PRIVACY.md';
 
   /* Shown when the app opens until "Don't show this again" is ticked; also from Settings. */
+  function wstep(icon, title, text) {
+    return '<div class="wstep"><span class="wi">' + ico(icon) + '</span><div><b>' + title + '</b><div class="muted small">' + text + '</div></div></div>';
+  }
   function showWelcome() {
     var hidden = getPref('welcomeHide') === '1';
     $('overlay').hidden = false;
     $('overlayBody').innerHTML =
       '<div class="row" style="gap:12px;align-items:center">' + logo(52) + '<div class="grow"><div class="muted small">Welcome to</div><h2 style="margin:2px 0 0">My Solar Project</h2></div></div>' +
       '<p>Find out how many solar panels fit on your roof, what they could produce and what they could save you.</p>' +
-      '<div class="card" style="padding:8px 12px">' +
-      '<p style="margin:6px 0"><b>1.</b> Tap your house on the map, or search for the address.</p>' +
-      '<p style="margin:6px 0"><b>2.</b> Draw each slope of the roof, on the satellite map or on a photo of it.</p>' +
-      '<p style="margin:6px 0"><b>3.</b> See the panels, output, savings, payback and battery options, and save a PDF report.</p>' +
+      '<div class="card" style="padding:2px 12px">' +
+      wstep('search', '1. Find your house', 'Tap it on the map, or search for the address.') +
+      wstep('zone', '2. Draw the roof', 'Draw each slope, on the satellite map or on a photo of it.') +
+      wstep('sun', '3. See the results', 'Panels, output, savings, payback and battery options, and a PDF report.') +
       '</div>' +
       (freePeriod()
         ? '<div class="notice" style="margin-top:12px"><b>Everything is free until ' + niceDate(FREE_UNTIL) + ', PDF report included.</b> From ' + niceDate(dayAfter(FREE_UNTIL)) +
@@ -2610,7 +2699,7 @@
       '<button class="btn block" data-buy="result" style="margin-top:8px">Results only · ' + priceTag('result') + '</button>' +
       testNotice() +
       '<p class="muted small">Pay once per roof, then change the design as often as you like.</p>' +
-      '<div class="row" style="margin-top:8px"><button class="btn grow" id="another">Add a zone</button><button class="btn grow" id="newSearch">New search</button></div>'
+      '<div class="row" style="margin-top:8px"><button class="btn grow" id="another">' + ico('plus') + 'Add a zone</button><button class="btn grow" id="newSearch">' + ico('search') + 'New search</button></div>'
     );
     Array.prototype.forEach.call(document.querySelectorAll('[data-buy]'), function (b) {
       b.addEventListener('click', function () { buy(b.getAttribute('data-buy'), function () { showResults(); }); });

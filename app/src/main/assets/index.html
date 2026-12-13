@@ -65,7 +65,21 @@
   .icon svg { width: 22px; height: 22px; stroke: var(--ink); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
   /* toast */
-  #toast { position: absolute; left: 50%; top: calc(66px + var(--safe-top)); transform: translateX(-50%); z-index: 6; max-width: calc(100% - 24px);
+  /* progress: Find → Draw → Results (touches go through to the map) */
+  #steps { position: absolute; top: calc(64px + var(--safe-top)); left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
+    display: flex; align-items: center; gap: 6px; padding: 5px 11px 5px 6px; border-radius: 999px; white-space: nowrap;
+    background: rgba(13,19,33,.88); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.3); font-size: 12.5px; }
+  #steps[hidden] { display: none; }
+  #steps .s { display: flex; align-items: center; gap: 5px; color: var(--muted); font-weight: 600; }
+  #steps .s i { width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 11px;
+    border: 1.5px solid currentColor; }
+  #steps .s.on { color: var(--sun); }
+  #steps .s.on i { background: var(--sun); color: #1B1300; border-color: var(--sun); }
+  #steps .s.done { color: var(--ink); }
+  #steps .s.done i { background: var(--good); border-color: var(--good); color: #05210F; }
+  #steps .sep { width: 14px; height: 1.5px; background: rgba(255,255,255,.22); }
+
+  #toast { position: absolute; left: 50%; top: calc(102px + var(--safe-top)); transform: translateX(-50%); z-index: 6; max-width: calc(100% - 24px);
     background: rgba(13,19,33,.92); border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px;
     font-size: 13.5px; color: var(--ink); opacity: 0; pointer-events: none; transition: opacity .25s; text-align: center; }
   #toast.show { opacity: 1; }
@@ -96,6 +110,31 @@
   .btn.ghost { background: transparent; border: 1px solid var(--line); }
   .btn.danger { background: rgba(255,92,108,.15); color: #FFB3BA; }
   .btn:disabled { opacity: .4; }
+  /* line icons */
+  .ico { width: 18px; height: 18px; flex: none; display: inline-block; vertical-align: -3.5px; margin-right: 7px;
+    fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  h3 .ico { width: 15px; height: 15px; margin-right: 6px; vertical-align: -2.5px; color: var(--sun); }
+  .seg button .ico { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
+  .wi { width: 40px; height: 40px; border-radius: 12px; background: rgba(255,176,32,.14); color: var(--sun); display: grid; place-items: center; flex: none; }
+  .wi .ico { margin: 0; width: 22px; height: 22px; }
+  .wstep { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .wstep:last-child { border-bottom: 0; }
+  .repcard { display: flex; gap: 12px; align-items: center; padding: 10px 0; }
+
+  /* results: key numbers and tabs stay at the top of the sheet */
+  .rhead { position: sticky; top: -4px; z-index: 3; background: var(--panel-solid); margin: -4px -16px 0; padding: 4px 16px 0;
+    box-shadow: 0 8px 12px -10px rgba(0,0,0,.6); }
+  .rhead .stats { margin-top: 2px; }
+  .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); margin-top: 6px; }
+  .tabs button { border: 0; background: none; color: var(--muted); font-size: 12.5px; font-weight: 600; padding: 7px 2px 8px;
+    display: flex; flex-direction: column; align-items: center; gap: 3px; border-bottom: 2.5px solid transparent; margin-bottom: -1px; }
+  .tabs button .ico { margin: 0; width: 20px; height: 20px; }
+  .tabs button.on { color: var(--sun); border-bottom-color: var(--sun); }
+  .pane { padding-top: 10px; }
+  #sheet.collapsed .tabs { display: none; }
+  #sheet.collapsed .rhead { box-shadow: none; }
+  #sheet.collapsed.stepping { max-height: calc(197px + var(--safe-bottom)); }
+  .pane > h3:first-child { margin-top: 4px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 11px; font-size: 13.5px; }
   .chip.on { background: var(--sun); color: #1B1300; border-color: var(--sun); font-weight: 600; }
@@ -103,7 +142,7 @@
 
   .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 4px; }
   .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; }
-  .stat b { display: block; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+  .stat b { display: block; font-size: 23px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
   .stat span { font-size: 12px; color: var(--muted); }
   .stat.sun b { color: var(--sun); }
   .stat.good b { color: var(--good); }
@@ -149,6 +188,7 @@
   svg.chart { width: 100%; height: auto; display: block; }
   .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 4px; flex-wrap: wrap; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .legend i.ln { width: 14px; height: 3px; border-radius: 2px; background: #4DD4FF; vertical-align: 2px; }
 
   /* full-screen overlay (setup + settings) */
   #overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; background: var(--panel-solid); overflow-y: auto; }
@@ -218,6 +258,7 @@
   </button>
 </header>
 
+<nav id="steps" aria-label="Progress" hidden></nav>
 <div id="toast"></div>
 
 <section id="sheet" class="hidden">
