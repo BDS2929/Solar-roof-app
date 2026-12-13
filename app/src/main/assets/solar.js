@@ -26,7 +26,7 @@
 
   /* Shown on the welcome screen and in every PDF report. */
   var DISCLAIMER = 'My Solar Project is provided in good faith and with the best intent. Its figures are estimates ' +
-    'based on Google roof data, PVGIS sun data and the information you enter, and they may be inaccurate or incomplete. ' +
+    'based on the roof you draw, PVGIS sun data and the information you enter, and they may be inaccurate or incomplete. ' +
     'The developer is not responsible for the outcome of any decision made using it, or for the accuracy of its information. ' +
     'It is not a quotation: before you buy, ask an MCS-certified installer to survey the roof and confirm the layout, output and price.';
 
