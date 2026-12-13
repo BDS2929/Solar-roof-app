@@ -74,11 +74,14 @@
     queue.push(op);
     if (!scheduled) { scheduled = true; setTimeout(flush, 0); }
   }
+  var live = {};
   function flush() {
     scheduled = false;
     if (!queue.length) return;
     var ops = queue;
     queue = [];
+    // Tell Android which shapes the page still has; it hides any others.
+    ops.push({ op: 'sync', ids: Object.keys(live) });
     try { A.mapOps(JSON.stringify(ops)); } catch (e) { /* ignore */ }
   }
 
@@ -170,8 +173,8 @@
       return s;
     };
     S.prototype.setMap = function (m) {
-      if (m && !this.on) { this.on = true; push({ op: 'add', s: this.spec() }); }
-      else if (!m && this.on) { this.on = false; push({ op: 'remove', id: this.id }); }
+      if (m && !this.on) { this.on = true; live[this.id] = 1; push({ op: 'add', s: this.spec() }); }
+      else if (!m && this.on) { this.on = false; delete live[this.id]; push({ op: 'remove', id: this.id }); }
     };
     S.prototype.setOptions = function (o) {
       Object.assign(this.o, o || {});
@@ -209,6 +212,7 @@
     }
   };
   window.NativeMaps.gm = gm;
+  window.NativeMaps.liveCount = function () { return Object.keys(live).length; };
 
   /* ---------------------------------------------------------------- events from Android */
 

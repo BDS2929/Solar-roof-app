@@ -271,6 +271,7 @@
     if (gm && gm.native) {
       var log = '';
       try { log = (native.mapLog && native.mapLog()) || ''; } catch (e) { log = ''; }
+      try { lines.push('Shapes: page ' + window.NativeMaps.liveCount() + ' · map ' + ((native.mapShapes && native.mapShapes()) || '?')); } catch (e) { /* ignore */ }
       if (log) lines.push('Map log:\n' + log.trim());
     }
     return lines.concat(mapErrors.slice(-3)).join('\n');

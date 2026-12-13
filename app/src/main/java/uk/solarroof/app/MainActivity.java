@@ -174,6 +174,12 @@ public class MainActivity extends Activity {
                 }
 
                 @Override
+                public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                    super.onPageStarted(view, url, favicon);
+                    clearShapes();
+                }
+
+                @Override
                 public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                     try {
                         ViewGroup parent = (ViewGroup) view.getParent();
@@ -453,22 +459,47 @@ public class MainActivity extends Activity {
         return Arrays.asList(new Dash(8 * density), new Gap(6 * density));
     }
 
+    /*
+     * Shapes are kept in pools and reused: a shape the page removes is hidden and kept for the
+     * next one, instead of being deleted from the map. Redraws happen on every change, and on some
+     * phones removed polygons stayed visible; hiding and reusing avoids that and is faster.
+     * After each batch the page also sends the list of shapes it still has ("sync"), and any
+     * other shape is hidden, so the map can never keep shapes the page no longer has.
+     */
+    private final List<Polygon> polygonPool = new ArrayList<>();
+    private final List<Polyline> polylinePool = new ArrayList<>();
+    private final List<Circle> circlePool = new ArrayList<>();
+
     private void applyOp(JSONObject op) {
         if (gmap == null) { pendingOps.add(op); return; }
         try {
             String kind = op.getString("op");
             if ("remove".equals(kind)) {
-                removeShape(shapes.remove(op.getString("id")));
+                releaseShape(shapes.remove(op.getString("id")));
+                return;
+            }
+            if ("sync".equals(kind)) {
+                JSONArray ids = op.optJSONArray("ids");
+                java.util.HashSet<String> keep = new java.util.HashSet<>();
+                if (ids != null) for (int i = 0; i < ids.length(); i++) keep.add(ids.getString(i));
+                java.util.Iterator<Map.Entry<String, Object>> it = shapes.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<String, Object> e = it.next();
+                    if (!keep.contains(e.getKey())) {
+                        releaseShape(e.getValue());
+                        it.remove();
+                    }
+                }
                 return;
             }
             JSONObject s = op.getJSONObject("s");
             String id = s.getString("id");
             Object existing = shapes.get(id);
-            if ("set".equals(kind) && existing != null) {
+            if (existing != null && kindOf(existing).equals(s.getString("kind"))) {
                 updateShape(existing, s);
                 return;
             }
-            if (existing != null) removeShape(existing);
+            if (existing != null) releaseShape(shapes.remove(id));
             Object created = createShape(s);
             if (created != null) shapes.put(id, created);
         } catch (Exception e) {
@@ -476,35 +507,42 @@ public class MainActivity extends Activity {
         }
     }
 
-    private Object createShape(JSONObject s) throws Exception {
-        String type = s.getString("kind");
-        float width = (float) s.optDouble("width", 1) * density;
-        float z = (float) s.optDouble("z", 0);
-        if ("polygon".equals(type)) {
-            List<LatLng> pts = points(s.optJSONArray("points"));
-            if (pts.size() < 3) return null;
-            Polygon p = gmap.addPolygon(new PolygonOptions().addAll(pts)
-                    .strokeColor(s.getInt("stroke")).strokeWidth(width).fillColor(s.getInt("fill"))
-                    .zIndex(z).clickable(s.optBoolean("click")));
-            p.setTag(s.getString("id"));
-            return p;
-        }
-        if ("line".equals(type)) {
-            List<LatLng> pts = points(s.optJSONArray("points"));
-            if (pts.size() < 2) return null;
-            PolylineOptions o = new PolylineOptions().addAll(pts).color(s.getInt("stroke")).width(width).zIndex(z).clickable(false);
-            if (s.optBoolean("dashed")) o.pattern(dashes());
-            return gmap.addPolyline(o);
-        }
-        if ("circle".equals(type)) {
-            JSONObject c = s.getJSONObject("center");
-            return gmap.addCircle(new CircleOptions().center(new LatLng(c.getDouble("lat"), c.getDouble("lng")))
-                    .radius(s.optDouble("radius", 1)).strokeColor(s.getInt("stroke")).strokeWidth(width)
-                    .fillColor(s.getInt("fill")).zIndex(z).clickable(false));
-        }
-        return null;
+    private static String kindOf(Object shape) {
+        if (shape instanceof Polygon) return "polygon";
+        if (shape instanceof Polyline) return "line";
+        return "circle";
     }
 
+    /** Hides every shape (a new page is starting). */
+    private void clearShapes() {
+        for (Object o : shapes.values()) releaseShape(o);
+        shapes.clear();
+        pendingOps.clear();
+    }
+
+    private Object createShape(JSONObject s) throws Exception {
+        String type = s.getString("kind");
+        Object shape;
+        if ("polygon".equals(type)) {
+            if (points(s.optJSONArray("points")).size() < 3) return null;
+            if (!polygonPool.isEmpty()) shape = polygonPool.remove(polygonPool.size() - 1);
+            else shape = gmap.addPolygon(new PolygonOptions().addAll(points(s.optJSONArray("points"))).visible(false));
+        } else if ("line".equals(type)) {
+            if (points(s.optJSONArray("points")).size() < 2) return null;
+            if (!polylinePool.isEmpty()) shape = polylinePool.remove(polylinePool.size() - 1);
+            else shape = gmap.addPolyline(new PolylineOptions().addAll(points(s.optJSONArray("points"))).visible(false));
+        } else if ("circle".equals(type)) {
+            JSONObject c = s.getJSONObject("center");
+            if (!circlePool.isEmpty()) shape = circlePool.remove(circlePool.size() - 1);
+            else shape = gmap.addCircle(new CircleOptions().center(new LatLng(c.getDouble("lat"), c.getDouble("lng"))).visible(false));
+        } else {
+            return null;
+        }
+        updateShape(shape, s);
+        return shape;
+    }
+
+    /** Applies every property from the page, and shows the shape. */
     private void updateShape(Object shape, JSONObject s) throws Exception {
         float width = (float) s.optDouble("width", 1) * density;
         float z = (float) s.optDouble("z", 0);
@@ -517,6 +555,8 @@ public class MainActivity extends Activity {
             p.setFillColor(s.getInt("fill"));
             p.setZIndex(z);
             p.setClickable(s.optBoolean("click"));
+            p.setTag(s.getString("id"));
+            p.setVisible(true);
         } else if (shape instanceof Polyline) {
             Polyline l = (Polyline) shape;
             List<LatLng> pts = points(s.optJSONArray("points"));
@@ -525,6 +565,7 @@ public class MainActivity extends Activity {
             l.setWidth(width);
             l.setZIndex(z);
             l.setPattern(s.optBoolean("dashed") ? dashes() : null);
+            l.setVisible(true);
         } else if (shape instanceof Circle) {
             Circle c = (Circle) shape;
             JSONObject ctr = s.getJSONObject("center");
@@ -534,13 +575,33 @@ public class MainActivity extends Activity {
             c.setStrokeWidth(width);
             c.setFillColor(s.getInt("fill"));
             c.setZIndex(z);
+            c.setVisible(true);
         }
     }
 
-    private static void removeShape(Object shape) {
-        if (shape instanceof Polygon) ((Polygon) shape).remove();
-        else if (shape instanceof Polyline) ((Polyline) shape).remove();
-        else if (shape instanceof Circle) ((Circle) shape).remove();
+    /** Hides a shape and keeps it for reuse. */
+    private void releaseShape(Object shape) {
+        try {
+            if (shape instanceof Polygon) {
+                Polygon p = (Polygon) shape;
+                p.setVisible(false);
+                p.setClickable(false);
+                p.setTag(null);
+                polygonPool.add(p);
+            } else if (shape instanceof Polyline) {
+                ((Polyline) shape).setVisible(false);
+                polylinePool.add((Polyline) shape);
+            } else if (shape instanceof Circle) {
+                ((Circle) shape).setVisible(false);
+                circlePool.add((Circle) shape);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "hide shape", t);
+        }
+    }
+
+    private String shapeCounts() {
+        return shapes.size() + " shown, " + (polygonPool.size() + polylinePool.size() + circlePool.size()) + " hidden for reuse";
     }
 
     /** Web controls report where they are; the map keeps its Google logo just above the bottom panel. */
@@ -901,6 +962,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String mapLog() {
             return MainActivity.this.mapLog();
+        }
+
+        @JavascriptInterface
+        public String mapShapes() {
+            final String[] out = {"?"};
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> { out[0] = shapeCounts(); done.countDown(); });
+            try { done.await(500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+            return out[0];
         }
 
         @JavascriptInterface
