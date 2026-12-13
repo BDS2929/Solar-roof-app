@@ -2014,7 +2014,7 @@
 
     var rec = placeRecord(wallet());
     var html =
-      (rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + PRICES.report + '.</div>' : '') +
+      (rec && rec.how === 'free' && !rec.report ? '<div class="notice" style="margin-bottom:10px">Your first result is free. The PDF report for this roof is ' + priceTag('report') + (launchOn() ? ' (launch offer)' : '') + '.</div>' : '') +
       '<div class="seg" style="margin-bottom:10px"><button id="viewRoof" class="on">Satellite</button><button id="viewPhoto">Photo</button></div>' +
       '<div class="stats">' +
       '<div class="stat sun"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span></div>' +
@@ -2074,7 +2074,7 @@
       '<p class="muted small">Money figures use the ' + method + ' estimate.' +
       (state.google ? ' Google imagery: ' + esc(state.google.imageryQuality || '') + (state.google.imageryDate ? ', ' + state.google.imageryDate : '') + '.' : '') + '</p>' +
 
-      '<button class="btn primary block" id="pdfReport" style="margin-top:12px">' + (reportUnlocked() ? 'Create a PDF report' : 'Add the PDF report · ' + PRICES.report) + '</button>' +
+      '<button class="btn primary block" id="pdfReport" style="margin-top:12px">' + (reportUnlocked() ? 'Create a PDF report' : 'Add the PDF report · ' + priceTag('report')) + '</button>' +
       '<div class="row" style="margin-top:8px">' +
       '<button class="btn grow" id="another">Add a zone</button>' +
       '<button class="btn grow" id="newSearch">New search</button>' +
@@ -2350,8 +2350,9 @@
       '<p style="margin:6px 0"><b>2.</b> Let Google measure the roof, or draw it yourself on the map or on a photo.</p>' +
       '<p style="margin:6px 0"><b>3.</b> See the panels, output, savings, payback and battery options, and save a PDF report.</p>' +
       '</div>' +
-      '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + PRICES.result +
-      ' and the PDF report ' + PRICES.report + ', or ' + PRICES.bundle + ' for both (' + PRICES.saving + ' off).</div>' +
+      '<div class="notice" style="margin-top:12px"><b>Your first result is free.</b> After that, the results for a roof are ' + priceTag('result') +
+      ' and the PDF report ' + priceTag('report') + ', or ' + priceTag('bundle') + ' for both (20% off).' +
+      (launchOn() ? ' <b>' + launchNote() + '</b>' : '') + '</div>' +
       '<h3>Disclaimer</h3>' +
       '<div class="notice warn" id="welcomeDisc">' + esc(S.DISCLAIMER) + '</div>' +
       '<label class="f" style="display:flex;gap:10px;align-items:center;margin-top:14px"><input type="checkbox" id="welcomeHide" style="width:auto"' + (hidden ? ' checked' : '') + '>' +
@@ -2366,8 +2367,23 @@
 
   /* ------------------------------------------------------------------ results: first one free, then paid */
 
-  // Results 50p, PDF report 50p, both together 80p (20% off the £1 they cost separately).
-  var PRICES = { result: '50p', bundle: '80p', report: '50p', saving: '20%' };
+  /* Full prices in pence: results £1, PDF report £1, both £1.60 (20% off the £2 they cost separately).
+     Launch offer: 50% off everything until LAUNCH.ends (a date like '2027-03-31'; '' = no end date set yet).
+     UK rules: an introductory price must be genuine, so the full prices must really apply once it ends. */
+  var LIST = { result: 100, report: 100, bundle: 160 };
+  var LAUNCH = { off: 0.5, ends: '' };
+  function launchOn() { return LAUNCH.off > 0 && (!LAUNCH.ends || new Date().toISOString().slice(0, 10) <= LAUNCH.ends); }
+  function pence(p) { return p >= 100 ? '£' + (p % 100 ? (p / 100).toFixed(2) : p / 100) : p + 'p'; }
+  function priceNow(kind) { return Math.round(LIST[kind] * (launchOn() ? 1 - LAUNCH.off : 1)); }
+  /* Price for display: during the launch offer the full price is struck through. */
+  function priceTag(kind) {
+    return launchOn() ? '<s style="opacity:.6;font-weight:400">' + pence(LIST[kind]) + '</s> ' + pence(priceNow(kind)) : pence(LIST[kind]);
+  }
+  function launchNote() {
+    if (!launchOn()) return '';
+    var end = LAUNCH.ends ? new Date(LAUNCH.ends + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    return 'Launch offer: ' + Math.round(LAUNCH.off * 100) + '% off everything' + (end ? ' until ' + end : '') + '.';
+  }
   // Until Google Play Billing is added, every purchase is a test purchase: nothing is charged.
   var TEST_PURCHASES = true;
 
@@ -2438,7 +2454,7 @@
   function buy(kind, then) {
     if (TEST_PURCHASES) {
       unlock(kind);
-      toast('Test purchase, no money taken (' + PRICES[kind] + ')', 3500);
+      toast('Test purchase, no money taken (' + pence(priceNow(kind)) + ')', 3500);
       then();
     }
   }
@@ -2456,8 +2472,9 @@
       ((state.address || state.addressFound) ? '<p class="muted small">' + esc(state.address || state.addressFound) + '</p>' : '') +
       '<div class="stats"><div class="stat sun"><b>' + n + '</b><span>panels fit · up to ' + fmt(n * settings.panelWatts / 1000, 1) + ' kWp</span></div></div>' +
       '<p>Unlock the results for this roof: the best number of panels, output a year, savings and payback, battery and car charging, month by month.</p>' +
-      '<button class="btn primary block" data-buy="bundle">Results + PDF report · ' + PRICES.bundle + ' <span style="font-weight:500">(' + PRICES.saving + ' off)</span></button>' +
-      '<button class="btn block" data-buy="result" style="margin-top:8px">Results only · ' + PRICES.result + '</button>' +
+      (launchOn() ? '<p style="margin:6px 0 8px;color:var(--sun);font-weight:600">' + launchNote() + '</p>' : '') +
+      '<button class="btn primary block" data-buy="bundle">Results + PDF report · ' + priceTag('bundle') + ' <span style="font-weight:500">(20% off)</span></button>' +
+      '<button class="btn block" data-buy="result" style="margin-top:8px">Results only · ' + priceTag('result') + '</button>' +
       testNotice() +
       '<p class="muted small">Pay once per roof, then change the design as often as you like.</p>' +
       '<div class="row" style="margin-top:8px"><button class="btn grow" id="another">Add a zone</button><button class="btn grow" id="newSearch">New search</button></div>'
@@ -2475,7 +2492,8 @@
     $('overlayBody').innerHTML =
       '<div class="row"><h2 class="grow">PDF report</h2><button class="btn" id="roClose">Close</button></div>' +
       '<p>A two-page PDF of this design to keep or send to installers: the key figures, the roof from above and on your photo, each zone, month-by-month output, money, battery and the assumptions.</p>' +
-      '<button class="btn primary block" id="roBuy">Add the PDF report · ' + PRICES.report + '</button>' +
+      (launchOn() ? '<p style="margin:6px 0 8px;color:var(--sun);font-weight:600">' + launchNote() + '</p>' : '') +
+      '<button class="btn primary block" id="roBuy">Add the PDF report · ' + priceTag('report') + '</button>' +
       testNotice();
     $('overlay').scrollTop = 0;
     on('roClose', 'click', function () { $('overlay').hidden = true; });
