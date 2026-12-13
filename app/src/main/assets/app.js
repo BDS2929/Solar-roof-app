@@ -547,9 +547,7 @@
 
   function relayoutAll() {
     var opts = Object.assign({}, settings, { clip: state.clip });
-    state.faces.forEach(function (f) {
-      f.layout = S.layoutFace(f, f.setback != null ? Object.assign({}, opts, { setback: f.setback }) : opts);
-    });
+    state.faces.forEach(function (f) { f.layout = S.layoutFace(f, zoneOpts(f, opts)); });
     var order = state.faces.slice().sort(function (a, b) { return faceScore(b) - faceScore(a); });
     S.removeOverlaps(order, settings.minPanels);
     drawFaces();
@@ -878,6 +876,7 @@
       '<div class="stat ' + (factor >= 0.9 ? 'good' : '') + '"><b>' + fmt(factor * 100) + '%</b><span>of ideal sun</span></div>' +
       '</div>' +
       (lay.count === 0 ? '<div class="notice warn">' + emptyMsg + '</div>' : '') +
+      layoutChoice(f) +
       '<h3>Faces towards (slopes down to)</h3>' +
       '<div class="chips">' + dirs.map(function (d) {
         return '<button class="chip' + (d[0] === near ? ' on' : '') + '" data-az="' + d[1] + '">' + d[0] + '</button>';
@@ -910,6 +909,9 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-pitch]'), function (b) {
       b.addEventListener('click', function () { f.pitch = +b.getAttribute('data-pitch'); refreshFace(); });
     });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tidy]'), function (b) {
+      b.addEventListener('click', function () { f.tidy = +b.getAttribute('data-tidy'); refreshFace(); });
+    });
     Array.prototype.forEach.call(document.querySelectorAll('[data-gap]'), function (b) {
       b.addEventListener('click', function () { f.setback = +b.getAttribute('data-gap'); refreshFace(); });
     });
@@ -930,6 +932,27 @@
   }
 
   function zoneGap(f) { return f.setback != null ? f.setback : settings.setback; }
+  function zoneTidy(f) { return f.tidy != null ? f.tidy : settings.tidy; }
+
+  /* Layout options for one zone: its own edge gap and layout style override the settings. */
+  function zoneOpts(f, base) {
+    var o = Object.assign({}, base || settings, { clip: state.clip });
+    if (f.setback != null) o.setback = f.setback;
+    if (f.tidy != null) o.tidy = f.tidy;
+    return o;
+  }
+
+  /* Shows how many panels each layout style fits in this zone, so the choice is easy. */
+  function layoutChoice(f) {
+    var tidyN = S.layoutFace(f, zoneOpts(Object.assign({}, f, { tidy: 1 }))).count;
+    var mostN = S.layoutFace(f, zoneOpts(Object.assign({}, f, { tidy: 0 }))).count;
+    if (tidyN === mostN) return '';
+    var t = zoneTidy(f) ? 1 : 0;
+    return '<h3>Layout</h3><div class="chips">' +
+      '<button class="chip' + (t ? ' on' : '') + '" data-tidy="1">Tidy block · ' + tidyN + ' panels</button>' +
+      '<button class="chip' + (!t ? ' on' : '') + '" data-tidy="0">Most panels · ' + mostN + ' panels</button></div>' +
+      '<p class="muted small">Tidy block is one clean rectangle. Most panels steps the rows to follow the roof shape, for example a longer row along the gutter.</p>';
+  }
 
   function backToResults() {
     state.editing = -1;
