@@ -67,6 +67,7 @@
     offPeakPrice: 7.5,      // p/kWh
     offPeakStart: 23.5,     // clock hour it starts
     offPeakEnd: 5.5,        // clock hour it ends
+    gridCharge: 1,          // 1 = on a night rate, the battery may be filled from the grid in the cheap hours
     batteryPower: 0         // kW battery charge/discharge limit (0 = half its size, 2.5 to 6 kW)
   };
 
@@ -964,7 +965,7 @@
   function simulateYear(monthlyGen, o) {
     var shape = o.dayShape || solarDayShape(o.lat || 51.8, o.lng == null ? -1.3 : o.lng, o.planes);
     var cap = Math.max(0, o.batteryKwh) * BAT_USABLE, power = batteryPowerFor(o.batteryKwh, o);
-    var targets = cap > 0 && o.offPeak ? [0, 0.25, 0.5, 0.75, 1].map(function (x) { return x * cap; }) : [0];
+    var targets = cap > 0 && o.offPeak && o.gridCharge !== 0 ? [0, 0.25, 0.5, 0.75, 1].map(function (x) { return x * cap; }) : [0];
     var pCar = o.car ? clamp(o.carCharges, 0, 7) / 7 : 0;
     var keys = ['pvDirect', 'batSolarOut', 'batGridOut', 'exported', 'importDay', 'importNight', 'gridToBattery',
       'carSolar', 'carBattery', 'carDay', 'carNight', 'cost'];
@@ -1074,7 +1075,7 @@
         short: withPv.carShort
       } : null,
       monthly: withPv.months.map(function (M) {
-        return { gen: M.gen, use: M.use, house: M.house, selfUse: M.selfUse, exported: M.exported };
+        return { gen: M.gen, use: M.use, house: M.house, selfUse: M.selfUse, exported: M.exported, gridToBattery: M.gridToBattery };
       })
     };
   }
@@ -1093,7 +1094,16 @@
     base = base || finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: 0 }));
     var f = finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: kwh }));
     var saving = f.savingYear1 - base.savingYear1;
+    var night = null;
+    if (o.offPeak && kwh > 0) {
+      var off = finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: kwh, gridCharge: 0 }));
+      var winter = [10, 11, 0, 1].reduce(function (a, m) { return a + f.monthly[m].gridToBattery; }, 0);
+      night = { on: o.gridCharge !== 0, kwh: f.gridToBattery, winterKwh: winter,
+        saving: o.gridCharge !== 0 ? f.savingYear1 - off.savingYear1 : 0,
+        couldSave: (o.gridCharge !== 0 ? f.savingYear1 : finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: kwh, gridCharge: 1 })).savingYear1) - off.savingYear1 };
+    }
     return {
+      night: night,
       kwh: kwh, cost: f.batteryCost, yearlySaving: saving, gain: f.net - base.net,
       payback: saving > 0 ? f.batteryCost / saving : null,
       selfUseBefore: base.selfUseShare, selfUseAfter: f.selfUseShare,

@@ -465,3 +465,14 @@ test('summer solar arrives later on the clock (British Summer Time)', () => {
   assert.ok(Math.abs(centre(shape[0]) - 12.1) < 0.4, `jan ${centre(shape[0])}`);
   assert.ok(Math.abs(centre(shape[6]) - 13.1) < 0.4, `jul ${centre(shape[6])}`);
 });
+
+test('night charging can be switched off, and the battery figures say what it saves', () => {
+  const o = { offPeak: 1, offPeakPrice: 7.5, offPeakStart: 23.5, offPeakEnd: 5.5 };
+  const off = S.finance(G35, 3.5, Object.assign({ batteryKwh: 5, gridCharge: 0 }, o));
+  assert.strictEqual(off.gridToBattery, 0);
+  const b = S.batteryFigures(G35, 3.5, o, 5);
+  assert.ok(b.night && b.night.on && b.night.kwh > 300 && b.night.saving > 50, JSON.stringify(b.night));
+  assert.ok(b.night.winterKwh > 0.3 * b.night.kwh);
+  const flat = S.batteryFigures(G35, 3.5, {}, 5);
+  assert.strictEqual(flat.night, null);
+});

@@ -1241,6 +1241,23 @@
     on('editAssump', 'click', showSettings);
     on('batAdd', 'click', function () { settings.batteryKwh = +$('batAdd').getAttribute('data-kwh'); saveSettings(); showResults({ keepScroll: true }); toast('Battery included in the figures'); });
     on('usageBtn', 'click', showUsage);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tariff]'), function (b) {
+      b.addEventListener('click', function () {
+        readTariff();
+        settings.offPeak = +b.getAttribute('data-tariff');
+        saveSettings(); showResults({ keepScroll: true });
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-gridcharge]'), function (b) {
+      b.addEventListener('click', function () {
+        readTariff();
+        settings.gridCharge = +b.getAttribute('data-gridcharge');
+        saveSettings(); showResults({ keepScroll: true });
+      });
+    });
+    on('tariffSave', 'click', function () {
+      readTariff(); saveSettings(); showResults({ keepScroll: true }); toast('Figures updated');
+    });
     on('carAdd', 'click', showUsage);
     Array.prototype.forEach.call(document.querySelectorAll('[data-bchoice]'), function (b) {
       b.addEventListener('click', function () {
@@ -1352,13 +1369,13 @@
     }
     var b = o[choice];
     var why = {
-      home: 'Sized for the house alone: filled by spare solar in the day and emptied each evening' + (settings.offPeak ? ', or topped up at the night rate' : '') + '.',
+      home: 'Sized for the house alone: filled by spare solar in the day and emptied each evening' + (settings.offPeak && settings.gridCharge !== 0 ? ', or topped up at the night rate' : '') + '.',
       car: 'Sized with the car\'s charging included' + (settings.carFromBattery ? '' : ' (but the battery is set not to charge the car)') + '.',
       max: 'The most these panels can fill: the spare solar on a sunny ' + (o.max ? S.MONTHS[o.max.month] : '') +
         ' day after running the house. A bigger battery would never be filled by the panels.' +
         (o.max && o.max.kwh >= 40 ? ' Shown at 40 kWh, about the largest home batteries; the panels could fill more.' : '')
     }[choice];
-    var html = '<h3>Battery</h3>' +
+    var html = '<h3>Battery</h3>' + tariffBox() +
       '<div class="tiles">' + tile('home', 'Home use', o.home) + tile('car', 'Home + car', o.car) + tile('max', 'Max capacity', o.max) + '</div>' +
       '<p class="muted small" style="margin-top:0">' + why + '</p>';
     if (!b) return html;
@@ -1371,6 +1388,7 @@
       line('Extra saving', money(b.yearlySaving) + ' a year<div class="muted small">' + (b.payback ? 'pays back in ' + fmt(b.payback, 1) + ' years' : 'does not pay back') + '</div>') +
       line('Solar used at home', pct(b.selfUseBefore) + ' → ' + pct(b.selfUseAfter) +
         '<div class="muted small">covers ' + pct(b.coverBefore) + ' → ' + pct(b.coverAfter) + ' of your use</div>') +
+      nightLine(b) +
       (b.car ? line('Car charged from it', fmt(b.car.battery) + ' kWh a year<div class="muted small">' + fmt(b.car.battery / b.car.total * 100) + '% of the car\'s charging</div>') : '') +
       line(settings.years + '-year gain from it<div class="muted small">includes a new battery after ' + settings.batteryLife + ' years</div>',
         '<span style="color:' + (b.gain >= 0 ? 'var(--good)' : 'var(--bad)') + '">' + money(b.gain) + '</span>') +
@@ -1383,6 +1401,53 @@
         (inc ? '<p class="muted small">The figures above currently include a ' + fmt(inc, 1) + ' kWh battery. <span class="a" id="batRemove">Take it out</span></p>' : '');
     }
     return html;
+  }
+
+  /* The tariff, chosen right in the battery section: standard single rate or a cheap night rate. */
+  function tariffBox() {
+    var n = settings.offPeak ? 1 : 0;
+    function inp(id, label, value, type) {
+      return '<label class="f"><span>' + label + '</span><input id="' + id + '" type="' + type + '"' +
+        (type === 'number' ? ' inputmode="decimal" step="0.01"' : ' step="1800"') + ' value="' + value + '"></label>';
+    }
+    return '<div class="card" style="padding:10px 12px;margin-bottom:10px"><div class="muted small" style="margin-bottom:6px">Your tariff</div>' +
+      '<div class="chips"><button class="chip' + (n ? '' : ' on') + '" data-tariff="0">Standard rate</button>' +
+      '<button class="chip' + (n ? ' on' : '') + '" data-tariff="1">Cheap night rate</button></div>' +
+      '<div class="grid2">' +
+      inp('t_day', n ? 'Day rate, p/kWh' : 'Price, p/kWh', settings.importPrice, 'number') +
+      (n ? inp('t_night', 'Night rate, p/kWh', settings.offPeakPrice, 'number') +
+        inp('t_from', 'Cheap from', hhmm(settings.offPeakStart), 'time') +
+        inp('t_until', 'Cheap until', hhmm(settings.offPeakEnd), 'time') : '') +
+      '</div>' +
+      (n ? '<div class="chips" style="margin-top:4px"><button class="chip' + (settings.gridCharge !== 0 ? ' on' : '') + '" data-gridcharge="1">Charge battery at night</button>' +
+        '<button class="chip' + (settings.gridCharge === 0 ? ' on' : '') + '" data-gridcharge="0">Solar only</button></div>' : '') +
+      '<button class="btn block" id="tariffSave" style="margin-top:8px">Update the figures</button></div>';
+  }
+
+  function readTariff() {
+    var d = parseFloat(($('t_day') || {}).value);
+    if (isFinite(d) && d > 0) settings.importPrice = d;
+    if ($('t_night')) {
+      var nr = parseFloat($('t_night').value), a = parseHhmm($('t_from').value), b = parseHhmm($('t_until').value);
+      if (isFinite(nr) && nr >= 0) settings.offPeakPrice = nr;
+      if (a !== null) settings.offPeakStart = a;
+      if (b !== null) settings.offPeakEnd = b;
+    }
+  }
+
+  /* How much the battery is filled from the grid at night, and what that saves. */
+  function nightLine(b) {
+    if (!settings.offPeak) {
+      return line('Charging from the grid<div class="muted small">on a standard rate it would cost more than it saves</div>', '<span class="muted">solar only</span>');
+    }
+    var nt = b.night;
+    if (!nt) return '';
+    if (!nt.on) {
+      return line('Charging at night<div class="muted small">switched off: solar only</div>',
+        nt.couldSave > 1 ? 'could save ' + money(nt.couldSave) + ' a year' : '<span class="muted">off</span>');
+    }
+    return line('Filled at night from the grid<div class="muted small">' + fmt(nt.winterKwh) + ' kWh of it November to February</div>',
+      fmt(nt.kwh) + ' kWh a year<div class="muted small">saves ' + money(nt.saving) + ' a year</div>');
   }
 
   function hhmm(h) {
@@ -1538,7 +1603,8 @@
       ['offPeak', 'Cheap night rate (for example an EV tariff)?', 'yesno', 0, null, 'A battery can then fill up cheaply at night and run the house in the day.'],
       ['offPeakPrice', 'Night rate, p/kWh', 'num', 0.01, 'offPeak'],
       ['offPeakStart', 'Cheap from', 'time', 0, 'offPeak'],
-      ['offPeakEnd', 'Cheap until', 'time', 0, 'offPeak']
+      ['offPeakEnd', 'Cheap until', 'time', 0, 'offPeak'],
+      ['gridCharge', 'Fill the battery from the grid in the cheap hours?', 'yesno', 0, 'offPeak', 'Worth it mainly in winter, when the panels cannot fill it.']
     ]]
   ];
 
