@@ -89,12 +89,6 @@
     border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); border-top: 1px solid var(--line);
     box-shadow: 0 -10px 30px rgba(0,0,0,.4); max-height: 62vh; display: flex; flex-direction: column; transition: max-height .25s; }
   #sheet.collapsed { max-height: calc(132px + var(--safe-bottom)); }
-  /* website on a computer or tablet: the sheet becomes a panel on the left */
-  @media (min-width: 820px) and (min-height: 500px) {
-    #sheet { left: 16px; right: auto; bottom: 16px; width: 430px; max-height: calc(100% - 140px); border: 1px solid var(--line);
-      border-radius: var(--radius); }
-    #steps { left: calc(16px + 215px); }
-  }
   #sheet.collapsed #sheetBody { overflow: hidden; }
   #sheet.hidden { display: none; }
   #grab { flex: none; padding: 8px 0 6px; display: grid; place-items: center; gap: 4px; }

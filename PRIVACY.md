@@ -44,7 +44,3 @@ The app is meant for adults looking at solar panels for a home. It is not aimed 
 ## Changes
 
 If this policy changes, this page will be updated and the date at the top changed.
-
-## The website version
-
-The website (https://bds2929.github.io/Solar-roof-app/) works the same way: there are no accounts or adverts, and your drawings and settings stay in your browser's own storage on your device. The map, address search and the address of a house you tap come from Google Maps in your browser. Your location is only used if you tap the location button and allow it. PDF reports are made in your browser and downloaded to your device.
