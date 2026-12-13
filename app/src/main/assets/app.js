@@ -118,10 +118,11 @@
     if (opts && opts.collapse) el.classList.add('collapsed');
     else if (!(opts && opts.keepCollapsed)) el.classList.remove('collapsed');
     updateGrab();
+    showCross(state.mode === 'drawing');
     $('sheetBody').innerHTML = html;
     if (!(opts && opts.keepScroll)) $('sheetBody').scrollTop = 0;
   }
-  function hideSheet() { $('sheet').classList.add('hidden'); }
+  function hideSheet() { $('sheet').classList.add('hidden'); showCross(false); }
   $('grab').addEventListener('click', function () {
     var el = $('sheet');
     el.classList.toggle('collapsed');
@@ -324,6 +325,12 @@
     map.addListener('tilesloaded', function () { tilesOk = true; clearTimeout(tileTimer); });
     tileTimer = setTimeout(function () { if (!tilesOk && !reportedCode) tileProblem(); }, 15000);
     map.addListener('click', function (e) { onMapTap(fromEvent(e)); });
+    var rubberQueued = false;
+    map.addListener('center_changed', function () {
+      if (state.mode !== 'drawing' || rubberQueued) return;
+      rubberQueued = true;
+      requestAnimationFrame(function () { rubberQueued = false; updateRubber(); });
+    });
     map.addListener('idle', function () {
       var c = map.getCenter();
       if (c) setPref('view', JSON.stringify({ lat: c.lat(), lng: c.lng(), zoom: map.getZoom() }));
@@ -393,12 +400,13 @@
 
   /* ------------------------------------------------------------------ map taps */
 
+  var CROSS_TIP = 'Move the map so the crosshair sits on the corner, then tap Add corner';
   function onMapTap(p) {
-    if (state.mode === 'drawing') { addPoint(p); return; }
+    if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
     if (state.mode === 'loading') return;
     if (state.mode === 'align') { toast('Use the arrows to move the outlines'); return; }
     if (state.mode === 'face' || state.mode === 'results') {
-      toast('Tap a roof face to change or remove it. To check another house, tap New search.');
+      toast('Tap a zone to change or remove it. To check another house, tap New search.');
       return;
     }
     pick(p, null);
@@ -415,8 +423,8 @@
       '<h2>Check this roof</h2>' +
       '<p class="muted small">' + (label ? esc(label) : fmt(p.lat, 5) + ', ' + fmt(p.lng, 5)) + '</p>' +
       '<button class="btn primary block" id="goGoogle">Analyse with Google satellite data</button>' +
-      '<button class="btn block" id="goManual">Trace the roof myself</button>' +
-      '<p class="muted small" style="margin-top:10px">Google measures each roof face, its pitch and shading from 3D imagery. Tracing works on any house, even where Google has no data.</p>'
+      '<button class="btn block" id="goManual">Draw the zones myself</button>' +
+      '<p class="muted small" style="margin-top:10px">Google measures each slope of the roof, its pitch and shading from 3D imagery. Drawing works on any house, even where Google has no data: each zone is one slope with its own direction.</p>'
     );
     on('goGoogle', 'click', analyseGoogle);
     on('goManual', 'click', startTrace);
@@ -472,7 +480,7 @@
   function googleProblem(msg) {
     state.mode = 'picked';
     sheet('<h2>No Google data</h2><div class="notice warn">' + esc(msg) + '</div>' +
-      '<button class="btn primary block" id="goManual">Trace the roof myself</button>' +
+      '<button class="btn primary block" id="goManual">Draw the zones myself</button>' +
       '<button class="btn block ghost" id="goBack">Pick another house</button>');
     on('goManual', 'click', startTrace);
     on('goBack', 'click', function () { resetAnalysis(); state.mode = 'idle'; hideSheet(); });
@@ -689,7 +697,7 @@
   }
 
   function onFaceTap(f, e) {
-    if (state.mode === 'drawing') { addPoint(fromEvent(e)); return; }
+    if (state.mode === 'drawing') { toast(CROSS_TIP); return; }
     var i = state.faces.indexOf(f);
     if (i >= 0) { state.editing = i; showFaceEditor(); setTimeout(function () { fitRoof(f); }, 280); }
   }
@@ -702,29 +710,96 @@
     state.mode = 'drawing';
     state.drawPts = [];
     clearLayer('pick');
-    if (map.getZoom() < 19) map.setZoom(20);
+    if (map.getZoom() < 20) map.setZoom(Math.max(20, Math.min(maxImageryZoom, 21)));
     renderDrawSheet();
   }
   var startTraceAnother = startTrace;
 
+  function showCross(on) {
+    var c = $('cross');
+    if (c) c.hidden = !on;
+    if (!on) updateRubber();
+  }
+
+  function crossPoint() {
+    var c = map.getCenter();
+    return { lat: c.lat(), lng: c.lng() };
+  }
+
+  /* Corners already drawn (other zones, my-house outline, this zone) that the crosshair can snap to. */
+  var SNAP_M = 0.4;
+  function snapped(p) {
+    var pr = S.projection(p.lat, p.lng), best = null, bestD = SNAP_M;
+    var check = function (q, isFirst) {
+      var d = pr.toXY(q), dist = Math.sqrt(d.x * d.x + d.y * d.y);
+      if (dist < bestD) { bestD = dist; best = { p: { lat: q.lat, lng: q.lng }, snap: true, isFirst: isFirst }; }
+    };
+    state.faces.forEach(function (f) { if (!f.auto) f.points.forEach(function (q) { check(q, false); }); });
+    (state.clip || []).forEach(function (q) { check(q, false); });
+    state.drawPts.forEach(function (q, i) { check(q, i === 0); });
+    return best || { p: p, snap: false, isFirst: false };
+  }
+
+  var rubber = null, rubberClose = null;
+  function updateRubber() {
+    if (!map || !gm) return;
+    var drawing = state.mode === 'drawing';
+    if (!rubber) {
+      rubber = new gm.Polyline({ clickable: false, strokeColor: '#FFFFFF', strokeOpacity: 0.9, strokeWeight: 2, zIndex: 7 });
+      rubberClose = new gm.Polyline({ clickable: false, strokeColor: '#FFFFFF', strokeOpacity: 0.35, strokeWeight: 1.5, zIndex: 7 });
+    }
+    var pts = state.drawPts;
+    if (!drawing || !pts.length) { rubber.setMap(null); rubberClose.setMap(null); if (!drawing) return; }
+    var s = snapped(crossPoint());
+    var c = $('cross');
+    if (c) c.classList.toggle('snap', s.snap);
+    if (!pts.length) return;
+    rubber.setPath([pts[pts.length - 1], s.p]);
+    rubber.setMap(map);
+    if (pts.length >= 2) { rubberClose.setPath([s.p, pts[0]]); rubberClose.setMap(map); } else rubberClose.setMap(null);
+  }
+
+  function addCorner() {
+    var s = snapped(crossPoint()), pts = state.drawPts;
+    if (s.isFirst && pts.length >= 3) {          // back on the first corner: the zone is closed
+      if (state.drawTarget === 'clip') finishClip(); else finishFace();
+      return;
+    }
+    if (pts.length) {
+      var last = pts[pts.length - 1], d = S.projection(last.lat, last.lng).toXY(s.p);
+      if (Math.sqrt(d.x * d.x + d.y * d.y) < 0.1) { toast('Move the map to the next corner first'); return; }
+    }
+    pts.push(s.p);
+    if (s.snap) toast('Snapped to an existing corner', 1500);
+    redrawDraft();
+    renderDrawSheet();
+  }
+
   function renderDrawSheet() {
     var n = state.drawPts.length, clip = state.drawTarget === 'clip';
     var tip = clip
-      ? 'Tap the corners of <span class="hl">your own roof</span>, going round it. For a semi or terrace, run along the party wall between you and your neighbour.'
-      : n < 2 ? 'Tap the <span class="hl">two corners along the gutter</span> (the lowest edge of this roof face) first.'
-      : 'Now tap the rest of the corners of this roof face, going round it.';
+      ? 'Put the crosshair on each corner of <span class="hl">your own roof</span> and tap Add corner. For a semi or terrace, follow the party wall.'
+      : n === 0 ? 'Start at one end of the <span class="hl">gutter</span> (the lowest edge of this slope). Move the map so the crosshair is on that corner, then tap Add corner.'
+      : n === 1 ? 'Now the other end of the <span class="hl">gutter</span>. These two corners set which way the zone faces.'
+      : 'Carry on round the zone.' + (n >= 3 ? ' Tap Finish zone, or add the first corner again to close it.' : '');
     sheet(
-      '<h2>' + (clip ? 'Only my house' : 'Trace a roof face') + '</h2>' +
-      '<p>' + tip + '</p>' +
-      '<p class="muted small">' + plural(n, 'point') + ' · zoom in for accuracy' + (clip ? ' · panels outside this outline are removed' : ' · one face at a time (each slope of the roof is a face)') + '</p>' +
-      '<div class="row" style="margin-top:8px">' +
-      '<button class="btn grow" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
-      '<button class="btn primary grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip ? 'Done' : 'Finish face') + '</button>' +
+      '<div class="row"><h2 class="grow" style="margin:0">' + (clip ? 'Only my house' : 'Draw zone ' + (state.faces.length + 1)) + '</h2>' +
+      '<span class="muted small">' + plural(n, 'corner') + '</span></div>' +
+      '<p class="small" style="margin:6px 0 10px">' + tip + '</p>' +
+      '<div class="row">' +
+      '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
+      '<button class="btn primary grow" id="addCorner">＋ Add corner</button>' +
       '</div>' +
-      '<button class="btn block ghost" id="cancel">Cancel</button>', { keepCollapsed: true });
+      '<div class="row" style="margin-top:8px">' +
+      '<button class="btn ghost grow" id="cancel">Cancel</button>' +
+      '<button class="btn grow" id="done"' + (n >= 3 ? '' : ' disabled') + '>' + (clip ? 'Done' : 'Finish zone') + '</button>' +
+      '</div>' +
+      '<p class="muted small" style="margin-top:8px">Pinch to zoom in close. The crosshair turns green when it will snap to a corner you already drew.</p>');
+    on('addCorner', 'click', addCorner);
     on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
     on('done', 'click', function () { if (state.drawTarget === 'clip') finishClip(); else finishFace(); });
     on('cancel', 'click', cancelDraw);
+    updateRubber();
   }
 
   function addPoint(p) {
@@ -786,11 +861,11 @@
     var pitchPresets = [['Flat', 0], ['Low', 25], ['Typical', 35], ['Steep', 45]];
     var lay = f.layout;
     var emptyMsg = f.auto
-      ? 'No panels here: this face is too small for a group of ' + settings.minPanels + ', or a better face already uses the space.'
-      : 'No panels fit on this face with a ' + settings.setback + ' m edge gap. Trace it larger, or change panel size in settings.';
+      ? 'No panels here: this zone is too small for a group of ' + settings.minPanels + ', or a better zone already uses the space.'
+      : 'No panels fit in this zone with a ' + settings.setback + ' m edge gap. Draw it larger, or change panel size in settings.';
     sheet(
-      '<div class="row"><span class="dot" style="background:' + f.colour + '"></span><h2 class="grow" style="margin:0">Roof face ' + (state.editing + 1) + '</h2></div>' +
-      '<p class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery and squared to the house.' : 'Traced by you.') + ' Highlighted in white on the map.</p>' +
+      '<div class="row"><span class="dot" style="background:' + f.colour + '"></span><h2 class="grow" style="margin:0">Zone ' + (state.editing + 1) + '</h2></div>' +
+      '<p class="muted small">' + (f.auto ? 'Measured by Google from 3D imagery and squared to the house.' : 'Drawn by you.') + ' Highlighted in white on the map. Each zone has its own direction and pitch.</p>' +
       '<div class="stats">' +
       '<div class="stat sun"><b>' + lay.count + '</b><span>panels fit' + (lay.orientation && lay.count ? ' (' + lay.orientation + ')' : '') + '</span></div>' +
       '<div class="stat"><b>' + fmt(lay.roofArea) + ' m²</b><span>' + (f.auto ? 'usable area' : 'roof area') + '</span></div>' +
@@ -803,7 +878,7 @@
       }).join('') + '</div>' +
       '<div class="slider-head" style="margin-top:8px"><span class="muted small">Exact direction</span><b id="azVal">' + f.azimuth + '° ' + S.compassName(f.azimuth) + '</b></div>' +
       '<input type="range" id="az" min="0" max="359" step="1" value="' + f.azimuth + '">' +
-      '<p class="muted small">' + (f.auto ? 'Panels are laid in rows square to this direction.' : 'Worked out from the gutter edge you traced first.') + ' The white arrow on the map points downhill.</p>' +
+      '<p class="muted small">' + (f.auto ? 'Panels are laid in rows square to this direction.' : 'Worked out from the gutter, the first two corners you drew.') + ' The white arrow on the map points downhill.</p>' +
       '<h3>Roof pitch</h3>' +
       '<div class="chips">' + pitchPresets.map(function (p) {
         return '<button class="chip' + (Math.abs(f.pitch - p[1]) < 0.5 ? ' on' : '') + '" data-pitch="' + p[1] + '">' + p[0] + ' ' + p[1] + '°</button>';
@@ -812,10 +887,10 @@
       '<input type="range" id="pitch" min="0" max="60" step="1" value="' + f.pitch + '">' +
       '<p class="muted small">Most UK pitched roofs are 30–45°. Bungalows and extensions are often 15–25°.</p>' +
       '<div class="row" style="margin-top:12px">' +
-      '<button class="btn grow" id="another">Trace a face</button>' +
+      '<button class="btn grow" id="another">Add another zone</button>' +
       '<button class="btn primary grow" id="results">See results</button>' +
       '</div>' +
-      '<button class="btn block danger" id="delFace">Remove this face</button>', { keepScroll: true });
+      '<button class="btn block danger" id="delFace">Remove this zone</button>', { keepScroll: true });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-az]'), function (b) {
       b.addEventListener('click', function () { f.azimuth = +b.getAttribute('data-az'); refreshFace(); });
@@ -966,8 +1041,8 @@
   function showResults(opts) {
     var pl = panelList(), list = pl.list;
     if (!list.length) {
-      sheet('<h2>No panels fit</h2><div class="notice warn">None of the traced faces has room for a panel with the current panel size and edge gap.</div>' +
-        '<button class="btn primary block" id="another">Trace another face</button><button class="btn block ghost" id="newSearch">New search</button>');
+      sheet('<h2>No panels fit</h2><div class="notice warn">None of the zones has room for a panel with the current panel size and edge gap.</div>' +
+        '<button class="btn primary block" id="another">Add another zone</button><button class="btn block ghost" id="newSearch">New search</button>');
       on('another', 'click', startTraceAnother);
       on('newSearch', 'click', newSearch);
       return;
@@ -1003,8 +1078,7 @@
       chosen.forEach(function (it) { if (it.face === f) { count++; kwh += S.sum(primaryMonthly(it)); } });
       var total = list.filter(function (it) { return it.face === f; }).length;
       return { f: f, count: count, total: total, kwh: kwh, perKwp: count ? kwh / (count * settings.panelWatts / 1000) : 0, factor: f.factor };
-    }).filter(function (r) { return r.total > 0; })
-      .sort(function (a, b) { return b.factor - a.factor; });
+    }).sort(function (a, b) { return b.factor - a.factor; });
 
     var method = gAll ? 'Google Solar API' : (pvAll ? 'PVGIS (EU)' : 'built-in sun model');
     var pvPending = Object.keys(state.pvgisBusy).length > 0;
@@ -1027,15 +1101,15 @@
       '<input type="range" id="nSlider" min="1" max="' + maxN + '" step="1" value="' + n + '">' +
       suggestionChips(recommended, best.quickest ? best.quickest.n : 0, maxN, n) +
 
-      '<p class="muted small">On the map, panel colour shows sun: yellow best, orange weaker. Faint panels are spare spaces not counted. Tap a roof face to change or remove it.' +
+      '<p class="muted small">On the map, panel colour shows sun: yellow best, orange weaker. Faint panels are spare spaces not counted. Tap a zone (on the map or in the list) to change its direction or pitch, or remove it.' +
       (pl.good < list.length ? ' North-facing and other weak faces are left out of the recommended size.' : '') + '</p>' +
-      '<h3>Roof faces</h3><div class="card">' +
+      '<h3>Zones</h3><div class="card">' +
       faceRows.map(function (r) {
         var pct = Math.round(r.factor * 100);
         var col = pct >= 90 ? 'var(--good)' : pct >= 75 ? 'var(--sun)' : pct >= 60 ? 'var(--warn)' : 'var(--bad)';
-        return '<div class="face"><span class="dot" style="background:' + r.f.colour + '"></span>' +
+        return '<div class="face" data-zone="' + r.f.index + '"><span class="dot" style="background:' + r.f.colour + '"></span>' +
           '<div class="t"><b>' + S.compassName(r.f.azimuth) + ' (' + Math.round(r.f.azimuth) + '°) · ' + fmt(r.f.pitch) + '° pitch</b>' +
-          '<span class="muted small">' + r.count + ' of ' + r.total + ' panels · ' + (r.count ? fmt(r.perKwp) + ' kWh/kWp · ' + fmt(r.kwh) + ' kWh' : 'not used') + '</span>' +
+          '<span class="muted small">' + (r.total ? r.count + ' of ' + r.total + ' panels · ' + (r.count ? fmt(r.perKwp) + ' kWh/kWp · ' + fmt(r.kwh) + ' kWh' : 'not used') : 'no room for panels · tap to adjust') + '</span>' +
           '<div class="bar"><i style="width:' + Math.min(100, pct) + '%;background:' + col + '"></i></div></div>' +
           '<div class="pct" style="color:' + col + '">' + pct + '%</div></div>';
       }).join('') + '</div>' +
@@ -1056,7 +1130,7 @@
       money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. <span class="a" id="editAssump">Change</span></p>' +
 
       '<h3>Three estimates, kWh a year</h3><div class="card">' +
-      (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for traced faces</span>') : '') +
+      (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for drawn zones</span>') : '') +
       line('PVGIS<div class="muted small">EU Joint Research Centre satellite data</div>', pvAll ? fmt(S.sum(genP)) : (pvPending ? '<span class="muted">loading…</span>' : '<span class="muted">offline</span>')) +
       line('Built-in sun model<div class="muted small">hourly sun path, no shading</div>', fmt(S.sum(genB))) +
       '</div>' +
@@ -1064,7 +1138,7 @@
       (state.google ? ' Google imagery: ' + esc(state.google.imageryQuality || '') + (state.google.imageryDate ? ', ' + state.google.imageryDate : '') + '.' : '') + '</p>' +
 
       '<div class="row" style="margin-top:12px">' +
-      '<button class="btn grow" id="another">Trace a face</button>' +
+      '<button class="btn grow" id="another">Add a zone</button>' +
       '<button class="btn primary grow" id="newSearch">New search</button>' +
       '</div>' +
       '<p class="muted small" style="margin-top:12px">An estimate to compare roofs, not a quote. An MCS-certified installer survey confirms the roof, wiring and any planning limits.</p>';
@@ -1083,6 +1157,12 @@
     on('clipClear', 'click', clearClip);
     on('another', 'click', startTraceAnother);
     on('newSearch', 'click', newSearch);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-zone]'), function (row) {
+      row.addEventListener('click', function () {
+        var f = state.faces[+row.getAttribute('data-zone')];
+        if (f) onFaceTap(f, null);
+      });
+    });
   }
 
   function suggestionChips(recommended, quickest, maxN, n) {
@@ -1143,7 +1223,7 @@
       ['panelLength', 'Panel length (m)', 0.001],
       ['panelWidth', 'Panel width (m)', 0.001],
       ['setback', 'Gap from roof edges (m)', 0.05],
-      ['minPanels', 'Smallest group on a Google roof face', 1],
+      ['minPanels', 'Smallest group in a Google zone', 1],
       ['tidy', 'Layout style', 'tidy']
     ]],
     ['Costs', [

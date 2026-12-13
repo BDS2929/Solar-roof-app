@@ -4,7 +4,8 @@ An Android app that checks how many solar panels fit on a roof, how well they wo
 
 - **Search** an address or postcode, or tap a house on the satellite map.
 - **Analyse with Google satellite data**: the Google Solar API measures each roof face (pitch, direction, shading from 3D imagery) and places panels.
-- **Trace the roof myself**: works on any house, even where Google has no data. Tap the two gutter corners first, then the rest of the roof face; the app works out which way the face points from the gutter edge. Set the pitch, and the app fits real panels on the face.
+- **Draw the zones myself**: works on any house, even where Google has no data. A crosshair sits in the middle of the map: move the map until it is exactly on a corner and tap **Add corner** (your finger never covers the point). Start with the two ends of the gutter, so the app knows which way the zone faces, then go round the zone; adding the first corner again closes it. Corners snap to corners you already drew, so neighbouring zones share their edges exactly.
+- **Several zones, each with its own direction**: every slope of the roof is its own zone, with its own direction and pitch. Add as many as you need; tap a zone on the map or in the results list to change it or remove it.
 - **Line up with the photo**: Google's roof data is a true top-down view, but the satellite photo is taken at a slight angle, so roofs in it can sit a metre or two away from Google's outlines. Arrow buttons move the outlines onto the photo; the app remembers the adjustment for other houses within 3 km.
 - **Only my house**: for semis and terraces Google often treats the whole block as one building. Tap the corners of your own roof and panels stay inside that outline.
 - **Edit the roof**: tap any roof face to change its direction or pitch, or remove it (for example a neighbour's half of a semi, or a face you don't want panels on).

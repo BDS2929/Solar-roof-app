@@ -26,6 +26,17 @@
   button, input, select { font: inherit; color: inherit; }
   #map { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #1A2233; }
 
+  /* crosshair for placing corners: always at the exact centre of the map */
+  #cross { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; z-index: 3; pointer-events: none; }
+  #cross[hidden] { display: none; }
+  #cross svg { width: 100%; height: 100%; overflow: visible; }
+  #cross path, #cross circle { fill: none; stroke-linecap: round; }
+  #cross .halo path, #cross .halo circle { stroke: rgba(0,0,0,.7); stroke-width: 4.5; }
+  #cross .line path, #cross .line circle { stroke: #FFFFFF; stroke-width: 1.8; }
+  #cross .line .dot { fill: #FFFFFF; stroke: none; }
+  #cross.snap .line path, #cross.snap .line circle { stroke: #43D17A; stroke-width: 2.4; }
+  #cross.snap .line .dot { fill: #43D17A; }
+
   /* top bar */
   #bar { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 8px; z-index: 5; }
   #searchForm { flex: 1; display: flex; background: var(--panel); border-radius: 14px; border: 1px solid var(--line);
@@ -131,6 +142,12 @@
 </head>
 <body>
 <div id="map"></div>
+<div id="cross" hidden>
+  <svg viewBox="0 0 60 60">
+    <g class="halo"><path d="M30 1v21M30 38v21M1 30h21M38 30h21"/><circle cx="30" cy="30" r="6"/></g>
+    <g class="line"><path d="M30 1v21M30 38v21M1 30h21M38 30h21"/><circle cx="30" cy="30" r="6"/><circle class="dot" cx="30" cy="30" r="0.9"/></g>
+  </svg>
+</div>
 
 <header id="bar">
   <form id="searchForm" autocomplete="off">
