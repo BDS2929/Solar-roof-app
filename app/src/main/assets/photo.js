@@ -14,8 +14,10 @@
   var MAX_SIDE = 2400;              // photos are scaled down to this, plenty for tapping corners
   var HIT = 28;                     // px: touching this close to a corner marker moves it
   var ctx = null;                   // { face, index, relayout(), toast(msg), settings, onClose() }
+                                    // or, starting a zone on the photo: { newZone: true, onZone(draft), toast, onClose() }
+  var lastCanvas = null;            // the last photo used, so the next zone can start from it
   var dom = {};
-  var tool = 'corner';              // 'corner', 'look', 'dot' or 'area'
+  var tool = 'corner';              // 'corner', 'look', 'dot' or 'area'; starting on the photo: 'outline', 'pobs', 'pdot', 'parea'
   var view = { s: 1, ox: 0, oy: 0, fit: 1 };
   var pointers = {}, gesture = null, pending = null, areaPts = [];
   var showPanels = true, dotRadius = 0.35;
@@ -27,7 +29,8 @@
 
   /* ------------------------------------------------------------------ photo data on the zone */
 
-  function photo() { return ctx && ctx.face.photo; }
+  function photo() { return ctx && (ctx.face ? ctx.face.photo : ctx.draft); }
+  function drafting() { return !!(ctx && ctx.newZone); }
   function projection() {
     var p = photo();
     return S.projection(p.ref.lat, p.ref.lng);
@@ -50,6 +53,7 @@
 
   /* The zone's two lowest corners (the gutter) and two highest (the ridge), whatever order they were drawn in. */
   function ends() {
+    if (drafting()) return { gutter: [0, 1], ridge: [] };
     var f = ctx.face, A = f.azimuth * Math.PI / 180;
     var order = f.points.map(planOf).map(function (q, i) {
       return { i: i, v: -q.x * Math.sin(A) - q.y * Math.cos(A) };
@@ -85,6 +89,15 @@
 
   function open(opts) {
     ctx = opts;
+    if (ctx.newZone) {
+      ctx.draft = { canvas: null, outline: [], obstacles: [] };
+      tool = 'outline';
+      areaPts = []; pending = null; gesture = null; pointers = {};
+      dom.root.hidden = false;
+      if (window.NativeMaps && window.NativeMaps.reportUi) window.NativeMaps.reportUi();
+      requestAnimationFrame(function () { sizeCanvas(); render(); panel(); });
+      return;
+    }
     var f = ctx.face;
     if (!f.photo || !f.photo.canvas) {
       var c = S.centroidLL(f.points);
@@ -108,6 +121,14 @@
   /* Back button: step back inside the photo screen first. */
   function back() {
     if (!ctx) return false;
+    if (drafting()) {
+      if (tool === 'parea' && areaPts.length) { areaPts.pop(); render(); panel(); return true; }
+      if (tool === 'pdot' || tool === 'parea') { tool = 'pobs'; areaPts = []; render(); panel(); return true; }
+      if (tool === 'pobs') { tool = 'outline'; render(); panel(); return true; }
+      if (tool === 'outline' && ctx.draft.outline.length) { ctx.draft.outline.pop(); render(); panel(); return true; }
+      close();
+      return true;
+    }
     if (tool === 'area' && areaPts.length) { areaPts.pop(); render(); panel(); return true; }
     if (tool === 'dot' || tool === 'area') { tool = 'look'; areaPts = []; render(); panel(); return true; }
     close();
@@ -127,14 +148,25 @@
       c.height = Math.round(im.naturalHeight * k);
       c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      var p = photo();
-      p.canvas = c; p.corners = []; p.skipped = []; p.fit = null; p.inv = null;
-      (ctx.face.obstacles || []).forEach(function (o) { delete o.img; });
-      tool = 'corner';
-      fitView(); render(); panel();
+      usePhoto(c);
     };
     im.onerror = function () { URL.revokeObjectURL(url); toast('That photo could not be opened'); panel(); };
     im.src = url;
+  }
+
+  function usePhoto(c) {
+    var p = photo();
+    lastCanvas = c;
+    p.canvas = c;
+    if (drafting()) {
+      p.outline = []; p.obstacles = [];
+      tool = 'outline';
+    } else {
+      p.corners = []; p.skipped = []; p.fit = null; p.inv = null;
+      (ctx.face.obstacles || []).forEach(function (o) { delete o.img; });
+      tool = 'corner';
+    }
+    fitView(); render(); panel();
   }
 
   /* ------------------------------------------------------------------ view (zoom and pan) */
@@ -183,9 +215,10 @@
     g.scale(view.s, view.s);
     g.drawImage(p.canvas, 0, 0);
     g.restore();
-    if (p.fit) drawOverlay(g);
-    drawCorners(g);
-    if (tool === 'area') drawDraftArea(g);
+    if (drafting()) drawDraft(g);
+    else if (p.fit) drawOverlay(g);
+    if (!drafting()) drawCorners(g);
+    if (tool === 'area' || tool === 'parea') drawDraftArea(g);
     if (pending) drawPending(g);
   }
 
@@ -258,6 +291,41 @@
     return out;
   }
 
+  /* Starting on the photo: the slope being outlined and the obstacles marked on it. */
+  function drawDraft(g) {
+    var d = ctx.draft, pts = d.outline;
+    if (pts.length) {
+      g.beginPath();
+      pts.forEach(function (q, i) { var s = toScreen(q); if (i) g.lineTo(s.x, s.y); else g.moveTo(s.x, s.y); });
+      if (tool !== 'outline' || pts.length >= 3) g.closePath();
+      if (pts.length >= 3) { g.fillStyle = 'rgba(255,176,32,0.18)'; g.fill(); }
+      g.lineWidth = 2; g.strokeStyle = '#FFFFFF'; g.setLineDash(tool === 'outline' ? [] : [6, 4]); g.stroke(); g.setLineDash([]);
+      if (pts.length >= 2) {
+        var a = toScreen(pts[0]), b = toScreen(pts[1]);
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.lineWidth = 4; g.strokeStyle = '#4DD4FF'; g.stroke();
+      }
+    }
+    d.obstacles.forEach(function (o) {
+      if (o.type === 'dot') {
+        var s = toScreen(o.img);
+        g.beginPath(); g.arc(s.x, s.y, 12, 0, 2 * Math.PI);
+      } else {
+        g.beginPath();
+        o.img.forEach(function (q, i) { var s2 = toScreen(q); if (i) g.lineTo(s2.x, s2.y); else g.moveTo(s2.x, s2.y); });
+        g.closePath();
+      }
+      g.fillStyle = 'rgba(255,92,108,0.45)'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#FF5C6C'; g.stroke();
+    });
+    g.font = 'bold 12px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    pts.forEach(function (q, i) {
+      var s = toScreen(q);
+      g.beginPath(); g.arc(s.x, s.y, 10, 0, 2 * Math.PI);
+      g.fillStyle = i < 2 ? '#4DD4FF' : '#FFB020'; g.fill();
+      g.lineWidth = 2; g.strokeStyle = '#FFFFFF'; g.stroke();
+      g.fillStyle = '#0B0F1A'; g.fillText(String(i + 1), s.x, s.y + 0.5);
+    });
+  }
+
   function drawCorners(g) {
     var p = photo();
     if (!p.corners.length || tool === 'dot' || tool === 'area') return;
@@ -304,7 +372,7 @@
     g.beginPath();
     g.moveTo(lx - 14, ly); g.lineTo(lx - 4, ly); g.moveTo(lx + 4, ly); g.lineTo(lx + 14, ly);
     g.moveTo(lx, ly - 14); g.lineTo(lx, ly - 4); g.moveTo(lx, ly + 4); g.lineTo(lx, ly + 14);
-    g.lineWidth = 2; g.strokeStyle = tool === 'dot' || tool === 'area' ? '#FF5C6C' : '#FFB020'; g.stroke();
+    g.lineWidth = 2; g.strokeStyle = /dot|area/.test(tool) ? '#FF5C6C' : '#FFB020'; g.stroke();
     g.beginPath(); g.arc(s.x, s.y, 4, 0, 2 * Math.PI); g.fillStyle = '#FFFFFF'; g.fill();
   }
 
@@ -314,7 +382,7 @@
 
   function cornerNear(x, y) {
     var p = photo(), best = -1, bestD = HIT;
-    p.corners.forEach(function (c, k) {
+    (drafting() ? p.outline : p.corners).forEach(function (c, k) {
       var s = toScreen(c), d = Math.sqrt((s.x - x) * (s.x - x) + (s.y - y) * (s.y - y));
       if (d < bestD) { bestD = d; best = k; }
     });
@@ -342,10 +410,10 @@
     }
     if (pts.length > 2) return;
     var at = pts[0];
-    var k = tool === 'corner' || tool === 'look' ? cornerNear(at.x, at.y) : -1;
+    var k = tool === 'corner' || tool === 'look' || tool === 'outline' || tool === 'pobs' ? cornerNear(at.x, at.y) : -1;
     if (k >= 0) { gesture = { type: 'corner', k: k }; pending = toImg(at.x, at.y); }
     else if (tool === 'corner' && nextCorner() < 0) gesture = { type: 'pan', start: at, ox: view.ox, oy: view.oy };
-    else if (tool === 'look') gesture = { type: 'pan', start: at, ox: view.ox, oy: view.oy };
+    else if (tool === 'look' || tool === 'pobs') gesture = { type: 'pan', start: at, ox: view.ox, oy: view.oy };
     else { gesture = { type: 'place' }; pending = toImg(at.x, at.y); }
     render();
   }
@@ -366,9 +434,9 @@
       view.oy = gesture.oy + pts[0].y - gesture.start.y;
     } else if (gesture.type === 'corner') {
       pending = toImg(pts[0].x, pts[0].y);
-      var c = photo().corners[gesture.k];
+      var c = drafting() ? photo().outline[gesture.k] : photo().corners[gesture.k];
       c.x = pending.x; c.y = pending.y;
-      refit();
+      if (!drafting()) refit();
     } else if (gesture.type === 'place') {
       pending = toImg(pts[0].x, pts[0].y);
     }
@@ -389,7 +457,7 @@
     var at = pending;
     pending = null;
     if (g && g.type === 'place' && at && e.type !== 'pointercancel') commit(at);
-    if (g && g.type === 'corner') { refit(); remapObstacles(); panel(); }
+    if (g && g.type === 'corner') { if (!drafting()) { refit(); remapObstacles(); } panel(); }
     render();
   }
 
@@ -410,6 +478,16 @@
   function commit(q) {
     if (!inPhoto(q)) { toast('Touch inside the photo'); return; }
     var p = photo(), f = ctx.face;
+    if (drafting()) {
+      if (tool === 'outline') { p.outline.push({ x: q.x, y: q.y }); panel(); }
+      else if (tool === 'pdot') {
+        if (!S.pointInPoly(q.x, q.y, p.outline)) { toast('Touch inside the slope you outlined'); return; }
+        p.obstacles.push({ type: 'dot', img: { x: q.x, y: q.y }, radius: dotRadius });
+        toast('Dot marked');
+        panel();
+      } else if (tool === 'parea') { areaPts.push(q); panel(); }
+      return;
+    }
     if (tool === 'corner') {
       var i = nextCorner();
       if (i < 0) return;
@@ -433,6 +511,17 @@
   }
 
   function finishArea() {
+    if (drafting()) {
+      var cen = { x: 0, y: 0 };
+      areaPts.forEach(function (q) { cen.x += q.x / areaPts.length; cen.y += q.y / areaPts.length; });
+      if (!S.pointInPoly(cen.x, cen.y, ctx.draft.outline)) { toast('That area is outside the slope you outlined'); return; }
+      ctx.draft.obstacles.push({ type: 'area', img: areaPts.map(function (q) { return { x: q.x, y: q.y }; }) });
+      areaPts = [];
+      tool = 'pobs';
+      toast('Area marked');
+      render(); panel();
+      return;
+    }
     var f = ctx.face, pts = [];
     for (var i = 0; i < areaPts.length; i++) {
       var p = photo();
@@ -476,8 +565,50 @@
     return svg + '</svg>';
   }
 
+  function draftPanel() {
+    var p = photo(), html = '';
+    dom.title.textContent = 'New zone from a photo';
+    if (!p.canvas) {
+      html = '<p class="small">Take a photo of one roof slope from the street or garden, with the whole slope in the picture. Any angle works; straight on is best.</p>' +
+        '<div class="row"><button class="btn primary grow" id="phTake">Take a photo</button><button class="btn grow" id="phChoose">Choose a photo</button></div>' +
+        (lastCanvas ? '<button class="btn block" id="phSame" style="margin-top:8px">Use the same photo as before</button>' : '') +
+        '<p class="muted small">You outline the slope on the photo, then find the same corners on the map, so the zone sits in the right place for the sun and the panels.</p>';
+    } else if (tool === 'outline') {
+      var n = p.outline.length;
+      html = '<p class="small" style="margin-top:0">' + (n === 0
+        ? 'Touch one end of the <span style="color:#4DD4FF">gutter</span> (the lowest edge of the slope).'
+        : n === 1 ? 'Now the other end of the <span style="color:#4DD4FF">gutter</span>.'
+        : 'Carry on round the slope: the ridge (top edge) ends, and any other corners.' + (n >= 3 ? ' Tap Done when all corners are in.' : '')) +
+        ' Hold and slide to place each corner exactly.</p>' +
+        '<p class="muted small">Two fingers to zoom and move the photo. Drag a corner to move it.</p>' +
+        '<div class="row"><button class="btn" id="phOutUndo"' + (n ? '' : ' disabled') + '>Undo</button>' +
+        '<button class="btn primary grow" id="phOutDone"' + (n >= 3 ? '' : ' disabled') + '>Done: ' + plural(n, 'corner') + '</button></div>';
+    } else if (tool === 'pobs') {
+      var obs = p.obstacles.length;
+      html = '<p class="small" style="margin-top:0">Mark anything the panels must avoid, touching where it meets the roof (optional). You can also do this later.</p>' +
+        '<div class="row"><button class="btn grow" id="phPDot">＋ Dot</button><button class="btn grow" id="phPArea">＋ Area</button></div>' +
+        (obs ? '<p class="muted small">' + plural(obs, 'obstacle') + ' marked. <span class="a" id="phPUndo">Remove the last one</span></p>' : '') +
+        '<button class="btn primary block" id="phToMap" style="margin-top:8px">Next: find these corners on the map</button>' +
+        '<p class="muted small"><span class="a" id="phOutEdit">Change the outline</span></p>';
+    } else if (tool === 'pdot') {
+      html = '<p class="small" style="margin-top:0">Touch the <b>base of the vent pipe, flue or aerial</b> where it meets the roof.</p>' +
+        '<div class="chips">' + [[0.2, 'Small 20 cm'], [0.35, 'Medium 35 cm'], [0.5, 'Large 50 cm']].map(function (d) {
+          return '<button class="chip' + (Math.abs(dotRadius - d[0]) < 0.001 ? ' on' : '') + '" data-phdot="' + d[0] + '">' + d[1] + '</button>';
+        }).join('') + '</div>' +
+        '<button class="btn primary block" id="phPBack" style="margin-top:8px">Done</button>';
+    } else if (tool === 'parea') {
+      html = '<p class="small" style="margin-top:0">Touch each corner of the <b>roof window, chimney or dormer</b> where it meets the roof. ' + plural(areaPts.length, 'corner') + ' so far.</p>' +
+        '<div class="row"><button class="btn" id="phAreaUndo"' + (areaPts.length ? '' : ' disabled') + '>Undo</button>' +
+        '<button class="btn ghost grow" id="phPBack">Cancel</button>' +
+        '<button class="btn primary grow" id="phAreaDone"' + (areaPts.length >= 3 ? '' : ' disabled') + '>Done</button></div>';
+    }
+    dom.panel.innerHTML = html;
+    bind();
+  }
+
   function panel() {
     if (!ctx) return;
+    if (drafting()) { draftPanel(); return; }
     var p = photo(), f = ctx.face, html = '';
     dom.title.textContent = 'Roof photo · zone ' + (ctx.index + 1);
     if (!p.canvas) {
@@ -569,6 +700,21 @@
       render(); panel();
     });
     on('phDone', close);
+    on('phSame', function () { if (lastCanvas) usePhoto(lastCanvas); });
+    on('phOutUndo', function () { ctx.draft.outline.pop(); render(); panel(); });
+    on('phOutDone', function () { tool = 'pobs'; render(); panel(); });
+    on('phOutEdit', function () { tool = 'outline'; render(); panel(); });
+    on('phPDot', function () { tool = 'pdot'; render(); panel(); });
+    on('phPArea', function () { tool = 'parea'; areaPts = []; render(); panel(); });
+    on('phPBack', function () { tool = 'pobs'; areaPts = []; render(); panel(); });
+    on('phPUndo', function () { ctx.draft.obstacles.pop(); render(); panel(); });
+    on('phToMap', function () {
+      var d = ctx.draft, done = ctx.onZone;
+      dom.root.hidden = true;
+      ctx = null;
+      if (window.NativeMaps && window.NativeMaps.reportUi) window.NativeMaps.reportUi();
+      if (done) done(d);
+    });
     on('phSquare', function () {
       if (ctx.straighten && ctx.straighten()) { refit(); remapObstacles(); toast('Zone straightened: the panel rows follow the gutter and ridge'); }
       render(); panel();
@@ -613,8 +759,30 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
+  /*
+   * A zone outlined on a photo and then found on the map: link them. The zone's corners on the map
+   * (face.points) match the outline on the photo corner for corner; obstacles marked on the photo
+   * are placed on the zone through the same mapping.
+   */
+  function attach(face, draft) {
+    var c = S.centroidLL(face.points), pr = S.projection(c.lat, c.lng);
+    var ph = { ref: { lat: c.lat, lng: c.lng }, skipped: [], canvas: draft.canvas, fit: null, inv: null,
+      corners: draft.outline.map(function (q, i) { return { i: i, x: q.x, y: q.y }; }) };
+    var fit = S.homography(face.points.map(pr.toXY), draft.outline);
+    if (fit) { ph.fit = fit; ph.inv = S.invertH(fit.H); }
+    face.photo = ph;
+    face.obstacles = (face.obstacles || []).concat(ph.inv ? draft.obstacles.map(function (o) {
+      var toLL = function (q) { return pr.toLL(S.applyH(ph.inv, q)); };
+      return o.type === 'dot'
+        ? { type: 'dot', point: toLL(o.img), radius: o.radius, img: o.img }
+        : { type: 'area', points: o.img.map(toLL), img: o.img };
+    }) : []);
+    return !!ph.fit;
+  }
+
   window.RoofPhoto = {
     open: open,
+    attach: attach,
     close: close,
     back: back,
     isOpen: function () { return !!ctx; },

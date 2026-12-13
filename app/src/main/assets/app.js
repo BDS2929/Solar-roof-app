@@ -78,7 +78,8 @@
     pvgisBusy: {},
     shift: { e: 0, n: 0 }, // metres Google's outlines are moved to sit on the photo
     clip: null,           // outline of the user's own roof, or null
-    drawTarget: 'face',   // what the corner taps are for: 'face', 'clip', 'obstacle' (an area) or 'dot'
+    drawTarget: 'face',   // what the corner taps are for: 'face', 'clip', 'obstacle' (an area), 'dot', or 'match' (a photo outline found on the map)
+    photoDraft: null,     // a zone outlined on a photo, waiting to be found on the map
     dotRadius: 0.35       // clear radius for the next obstacle dot, m
   };
   var layers = { pick: [], draw: [], google: [], faces: [], clip: [] };
@@ -440,11 +441,12 @@
       '<h2>Check this roof</h2>' +
       '<p class="muted small">' + (label ? esc(label) : fmt(p.lat, 5) + ', ' + fmt(p.lng, 5)) + '</p>' +
       '<button class="btn primary block" id="goGoogle">Analyse with Google satellite data</button>' +
-      '<button class="btn block" id="goManual">Draw the zones myself</button>' +
-      '<p class="muted small" style="margin-top:10px">Google measures each slope of the roof, its pitch and shading from 3D imagery. Drawing works on any house, even where Google has no data: each zone is one slope with its own direction.</p>'
+      '<div class="row"><button class="btn grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
+      '<p class="muted small" style="margin-top:10px">Google measures each slope of the roof, its pitch and shading from 3D imagery. Or draw each slope yourself, on the satellite map or on a photo of the roof from the street or garden; either way the zone is placed on both, so you see the panels on the map and on your photo.</p>'
     );
     on('goGoogle', 'click', analyseGoogle);
     on('goManual', 'click', startTrace);
+    on('goPhoto', 'click', startFromPhoto);
   }
 
   function resetAnalysis() {
@@ -497,9 +499,10 @@
   function googleProblem(msg) {
     state.mode = 'picked';
     sheet('<h2>No Google data</h2><div class="notice warn">' + esc(msg) + '</div>' +
-      '<button class="btn primary block" id="goManual">Draw the zones myself</button>' +
+      '<div class="row"><button class="btn primary grow" id="goManual">Draw on the map</button><button class="btn grow" id="goPhoto">Draw on a photo</button></div>' +
       '<button class="btn block ghost" id="goBack">Pick another house</button>');
     on('goManual', 'click', startTrace);
+    on('goPhoto', 'click', startFromPhoto);
     on('goBack', 'click', function () { resetAnalysis(); state.mode = 'idle'; hideSheet(); });
   }
 
@@ -757,7 +760,7 @@
     if (map.getZoom() < 20) map.setZoom(Math.max(20, Math.min(maxImageryZoom, 21)));
     renderDrawSheet();
   }
-  var startTraceAnother = startTrace;
+  function startTraceAnother() { chooseAnother(); }
 
   function showCross(on) {
     var c = $('cross');
@@ -806,7 +809,7 @@
 
   function addCorner() {
     var s = snapped(crossPoint()), pts = state.drawPts;
-    if (s.isFirst && pts.length >= 3) {          // back on the first corner: the zone is closed
+    if (s.isFirst && pts.length >= 3 && state.drawTarget !== 'match') {   // back on the first corner: the zone is closed
       finishDrawing();
       return;
     }
@@ -817,6 +820,7 @@
     pts.push(s.p);
     if (s.snap) toast('Snapped to an existing corner', 1500);
     redrawDraft();
+    if (state.drawTarget === 'match' && state.photoDraft && pts.length >= state.photoDraft.outline.length) { finishMatch(); return; }
     renderDrawSheet();
   }
 
@@ -827,6 +831,7 @@
   }
 
   function renderDrawSheet() {
+    if (state.drawTarget === 'match') { renderMatchSheet(); return; }
     var n = state.drawPts.length, clip = state.drawTarget === 'clip', obs = state.drawTarget === 'obstacle';
     var tip = obs
       ? 'Put the crosshair on each corner of the <span class="hl">roof window, chimney or dormer</span> and tap Add corner. Panels keep ' + fmt(settings.obstacleGap * 100) + ' cm clear of it.'
@@ -887,6 +892,7 @@
     var target = state.drawTarget;
     state.drawTarget = 'face';
     if ((target === 'obstacle' || target === 'dot') && state.faces[state.editing]) { showFaceEditor(); return; }
+    if (target === 'match') { state.photoDraft = null; state.mode = state.faces.length ? 'results' : 'picked'; backFromPhotoStart(); return; }
     if (state.faces.length) { state.mode = 'results'; showResults(); }
     else { state.mode = 'picked'; pick(state.pick, state.pick && state.pick.label); }
   }
@@ -1008,6 +1014,130 @@
         '. Tap one on the map to remove it. <span class="a" id="obsClear">Remove all</span></p>' : '');
   }
 
+  /* ------------------------------------------------------------------ starting a zone on a photo */
+
+  function chooseAnother() {
+    sheet('<h2>Add another zone</h2>' +
+      '<p class="muted small">Draw the next roof slope on the satellite map, or outline it on a photo first.</p>' +
+      '<div class="row"><button class="btn grow" id="anMap">On the map</button><button class="btn primary grow" id="anPhoto">On a photo</button></div>' +
+      '<button class="btn ghost block" id="anBack" style="margin-top:8px">Back</button>');
+    on('anMap', 'click', startTrace);
+    on('anPhoto', 'click', startFromPhoto);
+    on('anBack', 'click', function () { if (state.faces[state.editing]) showFaceEditor(); else backToResults(); });
+  }
+
+  function backFromPhotoStart() {
+    if (state.faces[state.editing]) showFaceEditor();
+    else if (state.faces.length) backToResults();
+    else if (state.pick) pick(state.pick, state.pick.label);
+  }
+
+  function startFromPhoto() {
+    if (!window.RoofPhoto) return;
+    if (!state.source) state.source = 'manual';
+    window.RoofPhoto.open({ newZone: true, toast: toast, onZone: startMapMatch, onClose: backFromPhotoStart });
+  }
+
+  /* The slope outlined on the photo, now found on the map corner by corner. */
+  function startMapMatch(draft) {
+    state.photoDraft = draft;
+    state.drawTarget = 'match';
+    state.mode = 'drawing';
+    state.drawPts = [];
+    if (!state.faces.length) lookUpMaxZoom(state.pick || crossPoint());
+    clearLayer('pick');
+    if (state.pick) map.setCenter(ll(state.pick));
+    if (map.getZoom() < 20) map.setZoom(Math.max(20, Math.min(maxImageryZoom, 21)));
+    renderDrawSheet();
+  }
+
+  function renderMatchSheet() {
+    var d = state.photoDraft, n = state.drawPts.length, total = d.outline.length;
+    var what = n < 2 ? 'an end of the <span style="color:#4DD4FF">gutter</span>' : 'the next corner';
+    sheet(
+      '<div class="row"><h2 class="grow" style="margin:0">Find it on the map</h2><span class="muted small">' + Math.min(n + 1, total) + ' of ' + total + '</span></div>' +
+      '<div class="row" style="gap:12px;align-items:center;margin:8px 0">' +
+      '<canvas id="matchThumb" style="width:132px;height:96px;border-radius:10px;flex:none;background:#000"></canvas>' +
+      '<p class="small grow" style="margin:0">Put the crosshair on <b>corner ' + (n + 1) + '</b>, ' + what + ', shown on your photo, and tap Add corner.</p></div>' +
+      '<div class="row">' +
+      '<button class="btn" id="undo"' + (n ? '' : ' disabled') + '>Undo</button>' +
+      '<button class="btn primary grow" id="addCorner">＋ Add corner</button>' +
+      '</div>' +
+      '<div class="row" style="margin-top:8px">' +
+      '<button class="btn ghost grow" id="cancel">Cancel</button>' +
+      (n >= 4 && n < total ? '<button class="btn grow" id="fillRest">Place the rest from the photo</button>' : '') +
+      '</div>' +
+      '<p class="muted small" style="margin-top:8px">Pinch to zoom in close. Once 4 corners are on the map, the app can place any others from the photo.</p>');
+    on('addCorner', 'click', addCorner);
+    on('undo', 'click', function () { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); });
+    on('cancel', 'click', cancelDraw);
+    on('fillRest', 'click', fillRestFromPhoto);
+    drawMatchThumb($('matchThumb'), d, n);
+    updateRubber();
+  }
+
+  /* A crop of the photo round the outlined slope, the corner to find highlighted. */
+  function drawMatchThumb(cv, d, next) {
+    if (!cv || !d.canvas) return;
+    var dpr = window.devicePixelRatio || 1, W = 132, H = 96;
+    cv.width = W * dpr; cv.height = H * dpr;
+    var g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var xs = d.outline.map(function (q) { return q.x; }), ys = d.outline.map(function (q) { return q.y; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var pad = Math.max(x1 - x0, y1 - y0) * 0.15 + 20;
+    x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+    var k = Math.min(W / (x1 - x0), H / (y1 - y0)), ox = (W - (x1 - x0) * k) / 2 - x0 * k, oy = (H - (y1 - y0) * k) / 2 - y0 * k;
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    g.drawImage(d.canvas, ox, oy, d.canvas.width * k, d.canvas.height * k);
+    g.beginPath();
+    d.outline.forEach(function (q, i) { var x = ox + q.x * k, y = oy + q.y * k; if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+    g.closePath(); g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.stroke();
+    d.outline.forEach(function (q, i) {
+      var x = ox + q.x * k, y = oy + q.y * k, on = i === next, done = i < next;
+      g.beginPath(); g.arc(x, y, on ? 7 : 4, 0, 2 * Math.PI);
+      g.fillStyle = on ? '#FFB020' : done ? '#43D17A' : 'rgba(255,255,255,0.7)'; g.fill();
+      if (on) { g.lineWidth = 2; g.strokeStyle = '#FFFFFF'; g.stroke(); }
+    });
+  }
+
+  /* With 4 or more corners on the map, the photo places the others. */
+  function fillRestFromPhoto() {
+    var d = state.photoDraft, pts = state.drawPts, n = pts.length;
+    if (n < 4) return;
+    var c = S.centroidLL(pts), pr = S.projection(c.lat, c.lng);
+    var fit = S.homography(d.outline.slice(0, n), pts.map(pr.toXY));
+    if (!fit) { toast('Those corners do not line up; check them on the map'); return; }
+    for (var i = n; i < d.outline.length; i++) pts.push(pr.toLL(S.applyH(fit.H, d.outline[i])));
+    finishMatch();
+  }
+
+  function finishMatch() {
+    var d = state.photoDraft, pts = state.drawPts.slice();
+    clearLayer('draw');
+    state.drawPts = [];
+    state.drawTarget = 'face';
+    state.photoDraft = null;
+    var f = prepFace({ points: pts, pitch: 35, azimuth: Math.round(S.azimuthFromGutter(pts)), auto: false });
+    state.faces.push(f);
+    state.editing = state.faces.length - 1;
+    state.mode = 'face';
+    var linked = window.RoofPhoto.attach(f, d);
+    relayoutAll();
+    showFaceEditor();
+    setTimeout(fitRoof, 280);
+    if (!linked) { toast('The zone is on the map, but its corners did not line up with the photo'); return; }
+    // show the result on the photo straight away
+    var idx = state.editing;
+    window.RoofPhoto.open({
+      face: f, index: idx, settings: settings, toast: toast,
+      relayout: function () { relayoutAll(); },
+      straighten: function () { return straightenZone(f); },
+      unstraighten: function () { unstraightenZone(f); },
+      onClose: function () { if (state.faces[idx] === f) { state.editing = idx; showFaceEditor(); } }
+    });
+  }
+
   function finishFace() {
     var pts = state.drawPts.slice();
     clearLayer('draw');
@@ -1094,7 +1224,7 @@
     on('az', 'input', function () { $('azVal').textContent = $('az').value + '° ' + S.compassName(+$('az').value); });
     on('pitch', 'change', function () { f.pitch = +$('pitch').value; refreshFace(); });
     on('pitch', 'input', function () { $('pitchVal').textContent = $('pitch').value + '°'; });
-    on('another', 'click', startTrace);
+    on('another', 'click', chooseAnother);
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
     on('square', 'click', function () { if (straightenZone(f)) { showFaceEditor(); toast('Zone straightened'); } });
