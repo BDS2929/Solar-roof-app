@@ -1084,6 +1084,23 @@
     return { faces: faces, list: list, good: good };
   }
 
+  /* Settings plus where the roof is and how its faces share out the day's sun (half-hourly model). */
+  var shapeCache = { key: '', shape: null };
+  function modelOpts(pl, extra) {
+    pl = pl || panelList();
+    var planes = [], lat = 51.8, lng = -1.3;
+    (pl.faces || []).forEach(function (f) {
+      var count = pl.list.filter(function (it) { return it.face === f; }).length;
+      if (count) planes.push({ tilt: f.pitch, azimuth: f.azimuth, weight: count });
+    });
+    if (pl.faces && pl.faces.length) { lat = pl.faces[0].lat; lng = pl.faces[0].lng; }
+    var key = lat.toFixed(2) + ',' + lng.toFixed(2) + ':' + planes.map(function (p) {
+      return Math.round(p.tilt) + '/' + Math.round(p.azimuth) + '/' + p.weight;
+    }).join(';');
+    if (shapeCache.key !== key) shapeCache = { key: key, shape: S.solarDayShape(lat, lng, planes) };
+    return Object.assign({}, settings, { lat: lat, lng: lng, dayShape: shapeCache.shape }, extra || {});
+  }
+
   function primaryMonthly(item) {
     if (item.google) return item.google;
     if (item.pvgis) return item.pvgis;
@@ -1093,7 +1110,7 @@
   function recommendedFrom(pl) {
     if (!pl.list.length) return 0;
     var pool = pl.good ? pl.list.slice(0, pl.good) : pl.list;
-    var r = S.bestSize(pool.map(primaryMonthly), settings.panelWatts, settings);
+    var r = S.bestSize(pool.map(primaryMonthly), settings.panelWatts, modelOpts(pl));
     return r.best ? r.best.n : pool.length;
   }
 
@@ -1132,8 +1149,9 @@
       if (it.pvgis) addMonthly(genP, it.pvgis); else pvAll = false;
     });
     var kwp = n * settings.panelWatts / 1000;
-    var fin = S.finance(gen, kwp, settings);
-    var best = S.bestSize(list.map(primaryMonthly), settings.panelWatts, settings);
+    var mo = modelOpts(pl);
+    var fin = S.finance(gen, kwp, mo);
+    var best = S.bestSize(list.map(primaryMonthly), settings.panelWatts, mo);
     var recommended = recommendedFrom(pl);
     var co2Factor = state.google && state.google.carbonKgPerMwh ? state.google.carbonKgPerMwh / 1000 : settings.co2PerKwh;
 
@@ -1181,20 +1199,23 @@
       '<p class="muted small">% = sunlight this direction and pitch gets compared with the best possible (south, about ' +
       S.bestOrientation(pl.faces[0].lat, settings.systemLoss).tilt + '°) at this location.</p>' +
 
+      usageCard(fin) +
+      carCard(fin, gen, kwp, mo) +
       '<h3>Month by month</h3>' + monthlyChart(fin.monthly) +
 
       '<h3>Money</h3><div class="card">' +
       line('System cost', money(fin.cost) + (fin.batteryCost ? '<div class="muted small">panels ' + money(fin.pvCost) + ' + battery ' + money(fin.batteryCost) + '</div>' : '')) +
       line('Saving in year one', money(fin.savingYear1) + '<div class="muted small">bills ' + money(fin.billSaving) + ' + export ' + money(fin.exportIncome) + '</div>') +
-      line('Used in your home', fmt(fin.selfUseShare * 100) + '% of output<div class="muted small">covers ' + fmt(fin.coverShare * 100) + '% of your ' + fmt(settings.annualUse) + ' kWh</div>') +
+      line('Electricity bill', money(fin.billBefore) + ' → ' + money(fin.billAfter) + '<div class="muted small">a year, before export payments</div>') +
+      line('Used in your home', fmt(fin.selfUseShare * 100) + '% of output<div class="muted small">covers ' + fmt(fin.coverShare * 100) + '% of your ' + fmt(fin.totalUse) + ' kWh</div>') +
       line('Payback', fin.payback ? fmt(fin.payback, 1) + ' years' : 'not within ' + settings.years + ' years') +
       line(settings.years + '-year gain', '<span style="color:' + (fin.net >= 0 ? 'var(--good)' : 'var(--bad)') + '">' + money(fin.net) + '</span>') +
       line('CO₂ avoided', fmt(fin.generation * co2Factor / 1000, 1) + ' t a year') +
       '</div>' +
-      '<p class="muted small">Electricity ' + settings.importPrice + 'p, export ' + settings.exportPrice + 'p, ' +
+      '<p class="muted small">Electricity ' + settings.importPrice + 'p' + (settings.offPeak ? ' (night ' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + ')' : '') + ', export ' + settings.exportPrice + 'p, ' +
       money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. <span class="a" id="editAssump">Change</span></p>' +
 
-      batteryCard(gen, kwp, n) +
+      batteryCard(gen, kwp, mo) +
 
       '<h3>Three estimates, kWh a year</h3><div class="card">' +
       (state.source === 'google' ? line('Google Solar API<div class="muted small">3D roof scan, includes shading</div>', gAll ? fmt(S.sum(genG)) : '<span class="muted">not for drawn zones</span>') : '') +
@@ -1219,6 +1240,16 @@
     });
     on('editAssump', 'click', showSettings);
     on('batAdd', 'click', function () { settings.batteryKwh = +$('batAdd').getAttribute('data-kwh'); saveSettings(); showResults({ keepScroll: true }); toast('Battery included in the figures'); });
+    on('usageBtn', 'click', showUsage);
+    on('carAdd', 'click', showUsage);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-bchoice]'), function (b) {
+      b.addEventListener('click', function () {
+        var c = b.getAttribute('data-bchoice');
+        if (c === 'car' && !settings.car) { showUsage(); return; }
+        state.batteryChoice = c;
+        showResults({ keepScroll: true });
+      });
+    });
     on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
     on('alignBtn', 'click', showAlign);
@@ -1247,34 +1278,121 @@
     return '<div class="chips">' + chips.join('') + '</div>';
   }
 
-  /* Ideal battery for the panels currently chosen, its cost and what it adds. */
-  function batteryCard(gen, kwp, n) {
-    var b = S.idealBattery(gen, kwp, settings);
+  /* The household's use: home, car, heat pump and tariff, with a button to change them. */
+  function usageCard(fin) {
+    var carText = settings.car
+      ? fmt(fin.carUse) + ' kWh<div class="muted small">' + fmt(settings.carKwh, 1) + ' kWh × ' + plural(settings.carCharges, 'charge') + ' a week, ' +
+        hhmm(settings.carStart) + '–' + hhmm(settings.carEnd) + (settings.carSolar ? ', follows spare solar' : '') + '</div>'
+      : '<span class="muted">none</span>';
+    return '<h3>Your energy use</h3><div class="card">' +
+      line('Home', fmt(fin.houseUse) + ' kWh') +
+      line('Car charging', carText) +
+      line('Heat pump', settings.heatPump ? fmt(fin.heatPumpUse) + ' kWh<div class="muted small">mostly October to April</div>' : '<span class="muted">none</span>') +
+      line('Tariff', settings.offPeak
+        ? settings.importPrice + 'p day<div class="muted small">' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + '</div>'
+        : settings.importPrice + 'p all day') +
+      line('Total a year', fmt(fin.totalUse) + ' kWh') +
+      '</div><button class="btn block ghost" id="usageBtn" style="margin-top:8px">Change your energy use (car, heat pump, night rate)</button>';
+  }
+
+  /* Where the car's charging comes from: the panels directly, the home battery or the grid. */
+  function carCard(fin, gen, kwp, mo) {
+    var c = fin.car;
+    if (!c || !(c.total > 0)) return '';
+    var t = c.total, pc = function (x) { return fmt(x / t * 100) + '%'; };
+    var parts = [
+      ['Solar, directly', c.solar, 'var(--sun)'],
+      ['Home battery', c.battery, 'var(--good)'],
+      [settings.offPeak ? 'Grid, night rate' : 'Grid, night', settings.offPeak ? c.gridNight : 0, '#4DD4FF'],
+      [settings.offPeak ? 'Grid, day rate' : 'Grid', c.gridDay, '#7D879E']
+    ].filter(function (p) { return p[1] > 0.5; });
+    var html = '<h3>Where the car\'s charging comes from</h3><div class="card">' +
+      '<div class="split">' + parts.map(function (p) { return '<i style="width:' + (p[1] / t * 100) + '%;background:' + p[2] + '"></i>'; }).join('') + '</div>' +
+      parts.map(function (p) {
+        return line('<span class="dot" style="display:inline-block;background:' + p[2] + ';margin-right:6px;vertical-align:-1px"></span>' + p[0], fmt(p[1]) + ' kWh <span class="muted small">' + pc(p[1]) + '</span>');
+      }).join('') + '</div>';
+    var notes = [];
+    var win = hhmm(settings.carStart) + '–' + hhmm(settings.carEnd);
+    var daylight = S.windowSteps(settings.carStart, settings.carEnd).some(function (k) { return k >= 20 && k < 32; });
+    if (!daylight) {
+      notes.push('The car charges ' + win + ', when the panels make little or nothing, so solar only reaches it through a home battery' +
+        (settings.batteryKwh > 0 ? (settings.carFromBattery ? '.' : ', and the battery is set not to charge the car.') : ' (none in the figures yet).'));
+    } else if (!settings.carSolar) {
+      var alt = S.finance(gen, kwp, Object.assign({}, mo, { carSolar: 1 }));
+      if (alt.car && alt.car.solar > c.solar * 1.1) {
+        notes.push('A solar-aware charger (it uses only spare solar, then tops up before ' + hhmm(settings.carEnd) + ') would take ' +
+          fmt(alt.car.solar / alt.car.total * 100) + '% from the panels instead of ' + pc(c.solar) + ', and save about ' + money(alt.savingYear1 - fin.savingYear1) + ' more a year.');
+      }
+    }
+    if (settings.offPeak && c.gridDay > 0.05 * t) {
+      notes.push('Some charging falls outside the night rate (' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + ').');
+    }
+    if (c.short > 1) {
+      notes.push('<b>The window is too short:</b> at ' + fmt(settings.carPower, 1) + ' kW, ' + win + ' cannot put in ' + fmt(settings.carKwh, 1) +
+        ' kWh, so about ' + fmt(c.short) + ' kWh a year is missed. Start earlier, finish later or use a faster charger.');
+    }
+    if (notes.length) html += '<p class="muted small">' + notes.join(' ') + '</p>';
+    return html;
+  }
+
+  /* Three battery sizes: for the house, for the house and car, and the most the panels can fill. */
+  var batteryMemo = { key: '', value: null };
+  function batteryCard(gen, kwp, mo) {
+    var key = JSON.stringify([gen.map(function (x) { return Math.round(x); }), kwp, settings, mo.lat, mo.lng, shapeCache.key]);
+    if (batteryMemo.key !== key) batteryMemo = { key: key, value: S.batteryOptions(gen, kwp, mo) };
+    var o = batteryMemo.value;
+    var choice = state.batteryChoice || (o.car ? 'car' : 'home');
+    if (choice === 'car' && !o.car) choice = 'home';
+    if (choice === 'max' && !o.max) choice = 'home';
     var pct = function (x) { return fmt(x * 100) + '%'; };
-    var inc = settings.batteryKwh || 0;
-    var html = '<h3>Battery</h3>';
-    if (!b.worthIt) {
-      html += '<div class="notice warn" style="margin-bottom:8px">At these prices a battery does not pay for itself within ' + settings.years +
-        ' years on a single-rate tariff. The most useful size is still shown.</div>';
+    function tile(id, label, b) {
+      var on = id === choice;
+      if (!b) return '<button class="tile off" data-bchoice="' + id + '"><span>' + label + '</span><b>+</b><em>add your car</em></button>';
+      return '<button class="tile' + (on ? ' on' : '') + '" data-bchoice="' + id + '"><span>' + label + '</span><b>' + fmt(b.kwh, 1) + ' kWh</b><em>' + money(b.cost) + '</em></button>';
+    }
+    var b = o[choice];
+    var why = {
+      home: 'Sized for the house alone: filled by spare solar in the day and emptied each evening' + (settings.offPeak ? ', or topped up at the night rate' : '') + '.',
+      car: 'Sized with the car\'s charging included' + (settings.carFromBattery ? '' : ' (but the battery is set not to charge the car)') + '.',
+      max: 'The most these panels can fill: the spare solar on a sunny ' + (o.max ? S.MONTHS[o.max.month] : '') +
+        ' day after running the house. A bigger battery would never be filled by the panels.' +
+        (o.max && o.max.kwh >= 40 ? ' Shown at 40 kWh, about the largest home batteries; the panels could fill more.' : '')
+    }[choice];
+    var html = '<h3>Battery</h3>' +
+      '<div class="tiles">' + tile('home', 'Home use', o.home) + tile('car', 'Home + car', o.car) + tile('max', 'Max capacity', o.max) + '</div>' +
+      '<p class="muted small" style="margin-top:0">' + why + '</p>';
+    if (!b) return html;
+    if (b.gain < 0) {
+      html += '<div class="notice warn" style="margin-bottom:8px">At these prices this battery does not pay for itself within ' + settings.years + ' years' +
+        (settings.offPeak ? '' : '; a night-rate tariff makes batteries earn more') + '.</div>';
     }
     html += '<div class="card">' +
-      line('Ideal size for ' + plural(n, 'panel'), '<span class="hl">' + fmt(b.kwh, 1) + ' kWh</span>') +
       line('Battery cost<div class="muted small">installed with the panels</div>', money(b.cost)) +
-      line('Extra saving', money(b.yearlySaving) + ' a year<div class="muted small">' + (b.payback ? 'pays back in ' + fmt(b.payback, 1) + ' years' : '') + '</div>') +
+      line('Extra saving', money(b.yearlySaving) + ' a year<div class="muted small">' + (b.payback ? 'pays back in ' + fmt(b.payback, 1) + ' years' : 'does not pay back') + '</div>') +
       line('Solar used at home', pct(b.selfUseBefore) + ' → ' + pct(b.selfUseAfter) +
         '<div class="muted small">covers ' + pct(b.coverBefore) + ' → ' + pct(b.coverAfter) + ' of your use</div>') +
+      (b.car ? line('Car charged from it', fmt(b.car.battery) + ' kWh a year<div class="muted small">' + fmt(b.car.battery / b.car.total * 100) + '% of the car\'s charging</div>') : '') +
       line(settings.years + '-year gain from it<div class="muted small">includes a new battery after ' + settings.batteryLife + ' years</div>',
         '<span style="color:' + (b.gain >= 0 ? 'var(--good)' : 'var(--bad)') + '">' + money(b.gain) + '</span>') +
-      '</div>' +
-      '<p class="muted small">Sized to fill on a typical sunny day and empty each evening; anything bigger would sit part-empty. ' +
-      'This assumes a single-rate tariff: on a time-of-use tariff with cheap night charging, a battery earns more and a bigger one can pay.</p>';
+      '</div>';
+    var inc = settings.batteryKwh || 0;
     if (inc && Math.abs(inc - b.kwh) < 0.01) {
-      html += '<button class="btn block ghost" id="batRemove">Take the battery out of the figures</button>';
+      html += '<button class="btn block ghost" id="batRemove" style="margin-top:8px">Take the battery out of the figures</button>';
     } else {
-      html += '<button class="btn block" id="batAdd" data-kwh="' + b.kwh + '">Include a ' + fmt(b.kwh, 1) + ' kWh battery in the figures</button>' +
+      html += '<button class="btn block" id="batAdd" data-kwh="' + b.kwh + '" style="margin-top:8px">Include this ' + fmt(b.kwh, 1) + ' kWh battery in the figures</button>' +
         (inc ? '<p class="muted small">The figures above currently include a ' + fmt(inc, 1) + ' kWh battery. <span class="a" id="batRemove">Take it out</span></p>' : '');
     }
     return html;
+  }
+
+  function hhmm(h) {
+    h = ((+h % 24) + 24) % 24;
+    var mins = Math.round(h * 60) % 1440;
+    return ('0' + Math.floor(mins / 60)).slice(-2) + ':' + ('0' + (mins % 60)).slice(-2);
+  }
+  function parseHhmm(v) {
+    var m = /^(\d{1,2}):(\d{2})/.exec(v || '');
+    return m ? (+m[1] % 24) + (+m[2]) / 60 : null;
   }
 
   function line(k, v) { return '<div class="line"><span>' + k + '</span><span class="v">' + v + '</span></div>'; }
@@ -1296,7 +1414,7 @@
     out += '<text x="0" y="10" font-size="9.5" fill="#9AA6BF">' + fmt(max) + ' kWh</text></svg>';
     return out + '<div class="legend"><span><i style="background:#FFB020"></i>used at home</span>' +
       '<span><i style="background:rgba(255,176,32,.35)"></i>exported</span>' +
-      '<span><i style="background:#4DD4FF;height:3px"></i>household use</span></div>';
+      '<span><i style="background:#4DD4FF;height:3px"></i>your use</span></div>';
   }
 
   function newSearch() {
@@ -1310,11 +1428,7 @@
   /* ------------------------------------------------------------------ settings */
 
   var FIELDS = [
-    ['Your home', [
-      ['annualUse', 'Electricity use (kWh a year)', 100],
-      ['homeDay', 'At home during the day', 'select'],
-      ['importPrice', 'Electricity price (p/kWh)', 0.01],
-      ['exportPrice', 'Export payment (p/kWh)', 0.01],
+    ['Battery', [
       ['batteryKwh', 'Battery size (kWh, 0 = none)', 0.5]
     ]],
     ['Panels', [
@@ -1343,7 +1457,8 @@
   function showSettings() {
     $('overlay').hidden = false;
     var key = apiKey();
-    var html = '<div class="row"><h2 class="grow">Settings</h2><button class="btn" id="setClose">Close</button></div>';
+    var html = '<div class="row"><h2 class="grow">Settings</h2><button class="btn" id="setClose">Close</button></div>' +
+      '<button class="btn block" id="setUsage" style="margin-top:10px">Your energy use: home, car, heat pump, prices</button>';
     FIELDS.forEach(function (g) {
       html += '<h3>' + g[0] + '</h3><div class="grid2">';
       g[1].forEach(function (f) {
@@ -1393,6 +1508,90 @@
       toast('Back to defaults');
     });
     on('setKey', 'click', function () { showSetup(null); });
+    on('setUsage', 'click', showUsage);
+  }
+
+  /* ------------------------------------------------------------------ energy use questions */
+
+  var USAGE = [
+    ['Your home', [
+      ['annualUse', 'Household electricity, kWh a year (not counting a car or heat pump)', 'num', 100],
+      ['homeDay', 'Someone at home during the day', 'homeDay']
+    ]],
+    ['Car charging', [
+      ['car', 'Do you charge a car at home?', 'yesno', 0, null, 'Electric or plug-in hybrid.'],
+      ['carKwh', 'Energy per charge (kWh)', 'num', 0.5, 'car', 'From the wall. Rough guide: plug-in hybrid 8–20 kWh for a full charge, electric car 40–80 kWh; 1 kWh is about 3–4 miles.'],
+      ['carCharges', 'Charges a week', 'num', 1, 'car'],
+      ['carStart', 'Charging can start (plugged in)', 'time', 0, 'car'],
+      ['carEnd', 'Must be finished by', 'time', 0, 'car'],
+      ['carPower', 'Charger', 'carPower', 0, 'car'],
+      ['carSolar', 'How it charges', 'carMode', 0, 'car', 'A solar-aware charger (for example myenergi zappi) only uses spare solar, then tops up from the grid to finish on time.'],
+      ['carFromBattery', 'Can the home battery charge the car?', 'yesno', 0, 'car', 'Most batteries will unless told not to. On a night rate the battery never empties into the car in the cheap hours.']
+    ]],
+    ['Heat pump', [
+      ['heatPump', 'Do you have, or plan, a heat pump?', 'yesno'],
+      ['heatPumpKwh', 'Heat pump electricity, kWh a year', 'num', 100, 'heatPump', 'Typical 3-bed house: 3,000–4,500 kWh (heat needed ÷ about 3). Mostly used October to April.']
+    ]],
+    ['Prices', [
+      ['importPrice', 'Electricity price, p/kWh (the day rate if you have a night rate)', 'num', 0.01],
+      ['exportPrice', 'Export payment, p/kWh', 'num', 0.01],
+      ['offPeak', 'Cheap night rate (for example an EV tariff)?', 'yesno', 0, null, 'A battery can then fill up cheaply at night and run the house in the day.'],
+      ['offPeakPrice', 'Night rate, p/kWh', 'num', 0.01, 'offPeak'],
+      ['offPeakStart', 'Cheap from', 'time', 0, 'offPeak'],
+      ['offPeakEnd', 'Cheap until', 'time', 0, 'offPeak']
+    ]]
+  ];
+
+  function usageField(f) {
+    var id = 'u_' + f[0], v = settings[f[0]], ctl;
+    function sel(opts) {
+      return '<select id="' + id + '">' + opts.map(function (o) {
+        return '<option value="' + o[0] + '"' + (Math.abs(+v - o[0]) < 0.01 ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join('') + '</select>';
+    }
+    if (f[2] === 'yesno') ctl = sel([[0, 'No'], [1, 'Yes']]);
+    else if (f[2] === 'homeDay') ctl = sel([[0.35, 'Rarely'], [0.5, 'Sometimes'], [0.65, 'Mostly']]);
+    else if (f[2] === 'carPower') ctl = sel([[2.3, '3-pin plug (2.3 kW)'], [3.6, '3.6 kW'], [7, '7 kW wallbox'], [11, '11 kW (3-phase)'], [22, '22 kW (3-phase)']]);
+    else if (f[2] === 'carMode') ctl = sel([[0, 'As soon as it is plugged in'], [1, 'Solar-aware: spare solar first']]);
+    else if (f[2] === 'time') ctl = '<input id="' + id + '" type="time" step="1800" value="' + hhmm(v) + '">';
+    else ctl = '<input id="' + id + '" type="number" inputmode="decimal" step="' + f[3] + '" value="' + v + '">';
+    return '<label class="f"' + (f[4] ? ' data-dep="' + f[4] + '"' : '') + '><span>' + f[1] + '</span>' + ctl +
+      (f[5] ? '<em class="muted small" style="display:block;font-style:normal;margin-top:4px">' + f[5] + '</em>' : '') + '</label>';
+  }
+
+  function showUsage() {
+    $('overlay').hidden = false;
+    var html = '<div class="row"><h2 class="grow">Your energy use</h2><button class="btn" id="useClose">Close</button></div>' +
+      '<p class="muted small">This decides how much solar you use yourself, what the panels save and which battery fits. Times are clock times; the model works in half hours.</p>';
+    USAGE.forEach(function (g) { html += '<h3>' + g[0] + '</h3>' + g[1].map(usageField).join(''); });
+    html += '<button class="btn primary block" id="useSave" style="margin-top:14px">Save</button>';
+    $('overlayBody').innerHTML = html;
+    $('overlay').scrollTop = 0;
+    function deps() {
+      Array.prototype.forEach.call(document.querySelectorAll('[data-dep]'), function (el) {
+        var ctl = $('u_' + el.getAttribute('data-dep'));
+        el.hidden = !(ctl && +ctl.value);
+      });
+    }
+    ['car', 'heatPump', 'offPeak'].forEach(function (k) { on('u_' + k, 'change', deps); });
+    deps();
+    on('useClose', 'click', function () { $('overlay').hidden = true; });
+    on('useSave', 'click', function () {
+      USAGE.forEach(function (g) {
+        g[1].forEach(function (f) {
+          var el = $('u_' + f[0]);
+          if (!el) return;
+          var v = f[2] === 'time' ? parseHhmm(el.value) : parseFloat(el.value);
+          if (v !== null && isFinite(v) && v >= 0) settings[f[0]] = v;
+        });
+      });
+      settings.carCharges = Math.min(settings.carCharges, 14);
+      settings.carKwh = Math.min(settings.carKwh, 150);
+      saveSettings();
+      if (settings.car && state.batteryChoice !== 'max') state.batteryChoice = 'car';
+      closeSettings(true);
+      toast('Saved');
+    });
   }
 
   function closeSettings(changed) {

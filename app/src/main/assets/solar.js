@@ -48,8 +48,42 @@
     years: 25,
     co2PerKwh: 0.18,        // kg CO2 per kWh of grid electricity displaced (approximate)
     minPanels: 4,           // smallest group worth fitting on a Google roof face
-    tidy: 1                 // 1 = tidy rectangular blocks, 0 = squeeze in the most panels
+    tidy: 1,                // 1 = tidy rectangular blocks, 0 = squeeze in the most panels
+
+    // Car charged at home
+    car: 0,                 // 1 = a car (electric or plug-in hybrid) is charged at home
+    carKwh: 15,             // kWh drawn from the wall per charge
+    carCharges: 5,          // charges a week
+    carStart: 18,           // clock hour charging can start (18.5 = 18:30)
+    carEnd: 7,              // clock hour it must be finished by
+    carPower: 7,            // kW charger
+    carSolar: 0,            // 1 = charger follows spare solar, then tops up from the grid before the finish time
+    carFromBattery: 1,      // 1 = the home battery may charge the car
+    // Heat pump
+    heatPump: 0,            // 1 = heat pump
+    heatPumpKwh: 3500,      // kWh of electricity a year (heating and hot water)
+    // Cheap night rate (for example an EV tariff)
+    offPeak: 0,             // 1 = a cheap rate for some hours
+    offPeakPrice: 7.5,      // p/kWh
+    offPeakStart: 23.5,     // clock hour it starts
+    offPeakEnd: 5.5,        // clock hour it ends
+    batteryPower: 0         // kW battery charge/discharge limit (0 = half its size, 2.5 to 6 kW)
   };
+
+  /* Half-hourly model: how use spreads over a day and how the heating season runs. */
+  var STEPS = 48, DT = 0.5;
+  // Typical UK home on a weekday, by clock hour (evening peak, low overnight)
+  var HOUSE_HOURLY = [0.55, 0.45, 0.40, 0.38, 0.38, 0.42, 0.60, 0.90, 1.00, 0.95, 0.90, 0.90,
+    0.95, 0.90, 0.85, 0.90, 1.10, 1.50, 1.70, 1.60, 1.40, 1.20, 0.95, 0.75];
+  // Heat pump space heating by clock hour (night set-back, morning and evening comfort)
+  var HEAT_HOURLY = [0.5, 0.5, 0.5, 0.5, 0.5, 0.8, 1.4, 1.4, 1.4, 0.9, 0.9, 0.9,
+    0.9, 0.9, 0.9, 0.9, 1.3, 1.3, 1.3, 1.3, 1.3, 1.3, 0.7, 0.7];
+  // Heating degree days, central England (base 15.5 C): how heating need spreads over the year
+  var HDD = [340, 295, 270, 200, 125, 55, 25, 30, 65, 150, 250, 320];
+  var HEAT_HOT_WATER = 0.2;  // share of heat pump electricity used for hot water (all year)
+  // Three kinds of day in each month, so batteries see sunny and dull days, not just the average
+  var WEATHER = [{ f: 1.6, w: 1 / 3 }, { f: 1.0, w: 1 / 3 }, { f: 0.4, w: 1 / 3 }];
+  var BAT_USABLE = 0.95, BAT_EFF = Math.sqrt(0.9);  // 90% round trip
 
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
   function sum(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += arr[i]; return s; }
@@ -734,66 +768,314 @@
    * direct use saturates smoothly as generation grows. A battery moves leftover daytime
    * generation into the evening, limited by its size, the leftover and the evening demand.
    */
+  /* ------------------------------------------------------------------ half-hourly energy model */
+
+  /* Is clock time t (hours) inside a window that may run past midnight? */
+  function inWindow(t, start, end) {
+    start = ((start % 24) + 24) % 24; end = ((end % 24) + 24) % 24;
+    if (Math.abs(start - end) < 1e-9) return true;
+    return start < end ? (t >= start && t < end) : (t >= start || t < end);
+  }
+
+  /* Half-hour steps of a window in time order, starting at its start (wraps past midnight). */
+  function windowSteps(start, end) {
+    var s0 = Math.round(((start % 24) + 24) % 24 * 2) % STEPS, s1 = Math.round(((end % 24) + 24) % 24 * 2) % STEPS;
+    var n = s1 === s0 ? STEPS : (s1 - s0 + STEPS) % STEPS, out = [];
+    for (var i = 0; i < n; i++) out.push((s0 + i) % STEPS);
+    return out;
+  }
+
+  function isBst(m) { return m >= 3 && m <= 9; }  // British Summer Time, April to October
+
+  /*
+   * Sunlight on a plane in each half hour of clock time, summed over each month (the same sun
+   * model as planeIrradiation). Clock time includes British Summer Time and the longitude.
+   */
+  var profileCache = {};
+  function planeDayProfile(lat, lng, tilt, azimuth) {
+    var key = [lat.toFixed(2), lng.toFixed(2), Math.round(tilt), Math.round(azimuth)].join('|');
+    if (profileCache[key]) return profileCache[key];
+    var phi = lat * D2R, beta = tilt * D2R, A = azimuth * D2R;
+    var nE = Math.sin(beta) * Math.sin(A), nN = Math.sin(beta) * Math.cos(A), nU = Math.cos(beta);
+    var kt = clearnessIndex(lat), out = [], day = 0;
+    for (var m = 0; m < 12; m++) {
+      var bins = new Array(STEPS).fill(0), shift = (isBst(m) ? 1 : 0) - lng / 15;
+      for (var d = 0; d < DAYS_IN_MONTH[m]; d++) {
+        day++;
+        var delta = 23.45 * D2R * Math.sin(2 * Math.PI * (284 + day) / 365);
+        var i0 = 1367 * (1 + 0.033 * Math.cos(2 * Math.PI * day / 365));
+        var ws = Math.acos(clamp(-Math.tan(phi) * Math.tan(delta), -1, 1)) / D2R;
+        var kd = clamp(erbsMonthlyDiffuse(kt[m], ws), 0.1, 1);
+        for (var step = 0; step < STEPS; step++) {
+          var solarT = step * 0.5 + 0.25, w = (solarT - 12) * 15 * D2R;
+          var sU = Math.sin(phi) * Math.sin(delta) + Math.cos(phi) * Math.cos(delta) * Math.cos(w);
+          if (sU <= 0) continue;
+          var sE = -Math.cos(delta) * Math.sin(w);
+          var sN = Math.cos(phi) * Math.sin(delta) - Math.sin(phi) * Math.cos(delta) * Math.cos(w);
+          var gh = kt[m] * i0 * sU, dh = kd * gh, bh = gh - dh;
+          var cosT = Math.max(0, nE * sE + nN * sN + nU * sU);
+          var rb = Math.min(cosT / Math.max(sU, 0.05), 8), ai = bh / (i0 * sU);
+          var poa = bh * rb + dh * (ai * rb + (1 - ai) * (1 + Math.cos(beta)) / 2) + gh * 0.2 * (1 - Math.cos(beta)) / 2;
+          var bin = Math.floor((solarT + shift) * 2 + STEPS * 4) % STEPS;
+          bins[bin] += poa;
+        }
+      }
+      out.push(bins);
+    }
+    profileCache[key] = out;
+    return out;
+  }
+
+  /*
+   * How a month's solar output spreads over the half hours of an average day, for a mix of roof
+   * faces: planes [{tilt, azimuth, weight (kWp)}]. Each month's 48 values add up to 1.
+   */
+  function solarDayShape(lat, lng, planes) {
+    if (!planes || !planes.length) planes = [{ tilt: 35, azimuth: 180, weight: 1 }];
+    var shape = [];
+    var profiles = planes.map(function (p) { return planeDayProfile(lat, lng, p.tilt, p.azimuth); });
+    for (var m = 0; m < 12; m++) {
+      var row = new Array(STEPS).fill(0), tot = 0;
+      planes.forEach(function (p, i) {
+        for (var k = 0; k < STEPS; k++) row[k] += (p.weight || 1) * profiles[i][m][k];
+      });
+      for (var j = 0; j < STEPS; j++) tot += row[j];
+      shape.push(row.map(function (x) { return tot > 0 ? x / tot : 0; }));
+    }
+    return shape;
+  }
+
+  function hourlyToSteps(hourly) {
+    var out = [], tot = 0;
+    for (var i = 0; i < STEPS; i++) { out.push(hourly[Math.floor(i / 2)]); tot += out[i]; }
+    return out.map(function (x) { return x / tot; });
+  }
+
+  /* Household use on an average day of month m, kWh per half hour. */
+  function houseDay(m, o) {
+    var k = clamp((o.homeDay - 0.2) / 0.3, 0.3, 2);  // 0.35 rarely in, 0.5 sometimes, 0.65 mostly
+    var hourly = HOUSE_HOURLY.map(function (x, h) { return h >= 9 && h < 17 ? x * k : x; });
+    var shape = hourlyToSteps(hourly);
+    var daily = o.annualUse * USE_WEIGHTS[m] / sum(USE_WEIGHTS) / DAYS_IN_MONTH[m];
+    return shape.map(function (x) { return x * daily; });
+  }
+
+  /* Heat pump use on an average day of month m, kWh per half hour. Hot water is heated in the
+     early afternoon (to use solar), or in the cheap hours on a night rate. */
+  function heatPumpDay(m, o) {
+    var out = new Array(STEPS).fill(0);
+    if (!o.heatPump || !(o.heatPumpKwh > 0)) return out;
+    var heat = o.heatPumpKwh * (1 - HEAT_HOT_WATER) * HDD[m] / sum(HDD) / DAYS_IN_MONTH[m];
+    var water = o.heatPumpKwh * HEAT_HOT_WATER / 365;
+    var shape = hourlyToSteps(HEAT_HOURLY);
+    for (var i = 0; i < STEPS; i++) out[i] = shape[i] * heat;
+    var ws = o.offPeak ? windowSteps(o.offPeakStart, o.offPeakEnd).slice(0, 4) : [26, 27, 28, 29];
+    ws.forEach(function (k) { out[k] += water / ws.length; });
+    return out;
+  }
+
+  /*
+   * Car charging on a charging day, kWh per half hour. Plain charger: full power from the start
+   * time until done. Solar charger: takes spare solar (after the house) inside the window, then
+   * tops up at full power just before the finish time. short = kWh that did not fit in the window.
+   */
+  function carDay(o, pv, house) {
+    var out = new Array(STEPS).fill(0), need = Math.max(0, o.carKwh), cap = Math.max(0.5, o.carPower) * DT;
+    var steps = windowSteps(o.carStart, o.carEnd);
+    if (o.carSolar) {
+      steps.forEach(function (k) {
+        if (need <= 1e-9) return;
+        var spare = Math.max(0, pv[k] - house[k]), take = Math.min(spare, cap, need);
+        out[k] += take; need -= take;
+      });
+      for (var i = steps.length - 1; i >= 0 && need > 1e-9; i--) {
+        var k2 = steps[i], add = Math.min(cap - out[k2], need);
+        out[k2] += add; need -= add;
+      }
+    } else {
+      steps.forEach(function (k) {
+        var take = Math.min(cap, need);
+        out[k] += take; need -= take;
+      });
+    }
+    return { load: out, short: need };
+  }
+
+  /*
+   * One day, half hour by half hour. Solar runs the house first, then the car; spare solar fills
+   * the battery, the rest is exported. Out of the cheap hours the battery runs the house (and the
+   * car if allowed). In the cheap hours the house and car use the grid and the battery can be
+   * charged from the grid up to `target` kWh. The day is repeated until the battery ends it where
+   * it started (a settled day); that day is returned.
+   */
+  function simulateDay(pv, house, car, o, cap, power, target) {
+    var soc = 0, socSolar = 0, r;
+    for (var pass = 0; pass < 5; pass++) {
+      var socStart = soc;
+      r = { pvDirect: 0, batSolarOut: 0, batGridOut: 0, exported: 0, importDay: 0, importNight: 0,
+        gridToBattery: 0, carSolar: 0, carBattery: 0, carDay: 0, carNight: 0, cost: 0 };
+      for (var k = 0; k < STEPS; k++) {
+        var t = k * DT, night = o.offPeak && inWindow(t, o.offPeakStart, o.offPeakEnd);
+        var price = night ? o.offPeakPrice : o.importPrice;
+        var g = pv[k], hl = house[k], cl = car[k], pmax = power * DT;
+        var dH = Math.min(g, hl); g -= dH; hl -= dH;
+        var dC = Math.min(g, cl); g -= dC; cl -= dC;
+        r.pvDirect += dH + dC; r.carSolar += dC;
+        var used = 0;
+        if (cap > 0 && g > 0) {
+          var ch = Math.min(g, pmax, (cap - soc) / BAT_EFF);
+          if (ch > 0) { soc += ch * BAT_EFF; socSolar += ch * BAT_EFF; g -= ch; used += ch; }
+        }
+        r.exported += g;
+        if (cap > 0 && !night && soc > 1e-9) {
+          var room = pmax - used, avail = soc * BAT_EFF;
+          var forHouse = Math.min(hl, room, avail);
+          var forCar = o.carFromBattery ? Math.min(cl, room - forHouse, avail - forHouse) : 0;
+          var out = forHouse + forCar;
+          if (out > 0) {
+            var solarShare = soc > 0 ? socSolar / soc : 0;
+            soc -= out / BAT_EFF; socSolar -= out / BAT_EFF * solarShare;
+            if (soc < 0) soc = 0;
+            socSolar = clamp(socSolar, 0, soc);
+            r.batSolarOut += out * solarShare; r.batGridOut += out * (1 - solarShare);
+            hl -= forHouse; cl -= forCar; r.carBattery += forCar; used += out;
+          }
+        }
+        var imp = hl + cl;
+        if (night) { r.importNight += imp; r.carNight += cl; } else { r.importDay += imp; r.carDay += cl; }
+        r.cost += imp * price;
+        if (cap > 0 && night && soc < target) {
+          var gc = Math.min(pmax - used, (target - soc) / BAT_EFF);
+          if (gc > 0) { soc += gc * BAT_EFF; r.gridToBattery += gc; r.importNight += gc; r.cost += gc * price; }
+        }
+      }
+      r.cost -= r.exported * o.exportPrice;
+      if (pass >= 1 && Math.abs(soc - socStart) <= 0.02 * Math.max(cap, 1e-9)) break;
+      if (cap <= 0) break;
+    }
+    return r;
+  }
+
+  function batteryPowerFor(kwh, o) {
+    return o.batteryPower > 0 ? o.batteryPower : clamp(0.5 * kwh, 2.5, 6);
+  }
+
+  /* A year of typical days: 12 months x sunny/average/dull x car charging day or not. */
+  function simulateYear(monthlyGen, o) {
+    var shape = o.dayShape || solarDayShape(o.lat || 51.8, o.lng == null ? -1.3 : o.lng, o.planes);
+    var cap = Math.max(0, o.batteryKwh) * BAT_USABLE, power = batteryPowerFor(o.batteryKwh, o);
+    var targets = cap > 0 && o.offPeak ? [0, 0.25, 0.5, 0.75, 1].map(function (x) { return x * cap; }) : [0];
+    var pCar = o.car ? clamp(o.carCharges, 0, 7) / 7 : 0;
+    var keys = ['pvDirect', 'batSolarOut', 'batGridOut', 'exported', 'importDay', 'importNight', 'gridToBattery',
+      'carSolar', 'carBattery', 'carDay', 'carNight', 'cost'];
+    var Y = { months: [], carShort: 0, house: 0, heatPump: 0, car: 0 };
+    keys.forEach(function (key) { Y[key] = 0; });
+    for (var m = 0; m < 12; m++) {
+      var days = DAYS_IN_MONTH[m];
+      var house = houseDay(m, o), hp = heatPumpDay(m, o), home = house.map(function (x, i) { return x + hp[i]; });
+      var M = { gen: monthlyGen[m], house: sum(house) * days, heatPump: sum(hp) * days, car: 0 };
+      keys.forEach(function (key) { M[key] = 0; });
+      WEATHER.forEach(function (wt) {
+        var pv = shape[m].map(function (x) { return x * monthlyGen[m] / days * wt.f; });
+        [[1, pCar], [0, 1 - pCar]].forEach(function (cd) {
+          if (cd[1] <= 0) return;
+          var c = cd[0] ? carDay(o, pv, home) : { load: new Array(STEPS).fill(0), short: 0 };
+          var best = null;
+          targets.forEach(function (tg) {
+            var r = simulateDay(pv, home, c.load, o, cap, power, tg);
+            if (!best || r.cost < best.cost - 1e-9) best = r;
+          });
+          var wgt = wt.w * cd[1] * days;
+          keys.forEach(function (key) { M[key] += best[key] * wgt; });
+          M.car += sum(c.load) * wgt;
+          Y.carShort += c.short * wgt;
+        });
+      });
+      M.use = M.house + M.heatPump + M.car;
+      M.selfUse = M.pvDirect + M.batSolarOut;
+      keys.concat(['house', 'heatPump', 'car']).forEach(function (key) { Y[key] += M[key]; });
+      Y.months.push(M);
+    }
+    return Y;
+  }
+
+  /* The year with no panels and no battery (the bill to compare against); depends only on use and tariff. */
+  var beforeCache = {};
+  function billWithoutPanels(o) {
+    var key = ['annualUse', 'homeDay', 'importPrice', 'car', 'carKwh', 'carCharges', 'carStart', 'carEnd', 'carPower',
+      'carSolar', 'heatPump', 'heatPumpKwh', 'offPeak', 'offPeakPrice', 'offPeakStart', 'offPeakEnd']
+      .map(function (k) { return o[k]; }).join('|');
+    if (!beforeCache[key]) beforeCache[key] = simulateYear(new Array(12).fill(0), Object.assign({}, o, { batteryKwh: 0 }));
+    return beforeCache[key];
+  }
+
+  /* Money, energy and car figures for a set of panels (monthly AC kWh) and the settings. */
   function finance(monthlyGen, kwp, opts) {
     var o = Object.assign({}, DEFAULTS, opts || {});
-    var wsum = sum(USE_WEIGHTS);
-    var direct = 0, battery = 0, exported = 0, gen = sum(monthlyGen);
-    var monthly = [];
-    for (var m = 0; m < 12; m++) {
-      var G = monthlyGen[m];
-      var C = o.annualUse * USE_WEIGHTS[m] / wsum;
-      var day = C * o.homeDay;
-      var S = day > 0 ? day * (1 - Math.exp(-G / day)) : 0;
-      var excess = Math.max(0, G - S);
-      var evening = Math.max(0, C - S);
-      var days = DAYS_IN_MONTH[m];
-      var B = 0;
-      if (o.batteryKwh > 0) {
-        var perDay = Math.min(o.batteryKwh * 0.9, excess / days, evening / days);
-        B = perDay * days * 0.85 * 0.9;
-      }
-      var E = Math.max(0, excess - B / 0.9);
-      direct += S; battery += B; exported += E;
-      monthly.push({ gen: G, use: C, selfUse: S + B, exported: E });
-    }
+    var gen = sum(monthlyGen);
+    var withPv = simulateYear(monthlyGen, o);
+    var before = billWithoutPanels(o);
     var pvCost = kwp > 0 ? o.fixedCost + o.costPerKwp * kwp : 0;
     var batteryCost = batteryPrice(o.batteryKwh, o);
     var cost = pvCost + batteryCost;
-    var imp = o.importPrice / 100, exp = o.exportPrice / 100;
-    var year1 = (direct + battery) * imp + exported * exp;
+    var exportIncome = withPv.exported * o.exportPrice / 100;
+    var billBefore = before.cost / 100, billAfter = (withPv.cost / 100) + exportIncome;
+    var billSaving = billBefore - billAfter;
+    var year1 = billSaving + exportIncome;
+    var selfUse = withPv.pvDirect + withPv.batSolarOut;
+    var totalUse = withPv.house + withPv.heatPump + withPv.car;
 
-    var cumulative = -cost, payback = null, net = -cost, yearly = [];
+    var cumulative = -cost, payback = null, yearly = [];
     for (var y = 1; y <= o.years; y++) {
       var fade = Math.pow(1 - o.degradation / 100, y - 1);
       var rise = Math.pow(1 + o.priceRise / 100, y - 1);
-      var saving = ((direct + battery) * imp * rise + exported * exp) * fade;
+      var saving = (billSaving * rise + exportIncome) * fade;
       var spend = (y === 12 && kwp > 0) ? o.inverterReplace : 0;
       if (batteryCost && y === o.batteryLife + 1) spend += batteryCost * o.batteryReplaceShare;
-      var before = cumulative;
+      var prev = cumulative;
       cumulative += saving - spend;
       if (payback === null && cumulative >= 0 && saving > 0) {
-        payback = (y - 1) + (-before) / Math.max(saving - spend, 1e-9);
+        payback = (y - 1) + (-prev) / Math.max(saving - spend, 1e-9);
       }
       yearly.push(cumulative);
     }
-    net = cumulative;
+    var carTotal = withPv.car;
     return {
       generation: gen,
-      selfUse: direct + battery,
-      selfUseShare: gen > 0 ? (direct + battery) / gen : 0,
-      coverShare: o.annualUse > 0 ? (direct + battery) / o.annualUse : 0,
-      exported: exported,
+      selfUse: selfUse,
+      selfUseShare: gen > 0 ? selfUse / gen : 0,
+      coverShare: totalUse > 0 ? selfUse / totalUse : 0,
+      exported: withPv.exported,
       pvCost: pvCost,
       batteryCost: batteryCost,
       cost: cost,
       savingYear1: year1,
-      billSaving: (direct + battery) * imp,
-      exportIncome: exported * exp,
+      billSaving: billSaving,
+      exportIncome: exportIncome,
+      billBefore: billBefore,
+      billAfter: billAfter,
       payback: payback,
-      net: net,
+      net: cumulative,
       cumulative: yearly,
       co2Kg: gen * o.co2PerKwh,
-      monthly: monthly
+      totalUse: totalUse,
+      houseUse: withPv.house,
+      heatPumpUse: withPv.heatPump,
+      carUse: carTotal,
+      gridToBattery: withPv.gridToBattery,
+      importDay: withPv.importDay,
+      importNight: withPv.importNight,
+      car: carTotal > 0 ? {
+        total: carTotal,
+        solar: withPv.carSolar,
+        battery: withPv.carBattery,
+        gridDay: withPv.carDay,
+        gridNight: withPv.carNight,
+        short: withPv.carShort
+      } : null,
+      monthly: withPv.months.map(function (M) {
+        return { gen: M.gen, use: M.use, house: M.house, selfUse: M.selfUse, exported: M.exported };
+      })
     };
   }
 
@@ -803,40 +1085,89 @@
   }
 
   /*
-   * The best battery for a given set of panels. Every size from 1 to 20 kWh is run through the
-   * same month-by-month model as the money figures; the ideal size is the one with the best
-   * 25-year gain (including a replacement when the battery wears out), but never bigger than
-   * the size that is still filled and emptied on an average day in the sunniest month.
+   * What a battery of a given size adds to these panels, compared with no battery, for the
+   * household as set in opts (car, heat pump and tariff included).
    */
-  function idealBattery(monthlyGen, kwp, opts) {
+  function batteryFigures(monthlyGen, kwp, opts, kwh, base) {
+    var o = Object.assign({}, DEFAULTS, opts || {});
+    base = base || finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: 0 }));
+    var f = finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: kwh }));
+    var saving = f.savingYear1 - base.savingYear1;
+    return {
+      kwh: kwh, cost: f.batteryCost, yearlySaving: saving, gain: f.net - base.net,
+      payback: saving > 0 ? f.batteryCost / saving : null,
+      selfUseBefore: base.selfUseShare, selfUseAfter: f.selfUseShare,
+      coverBefore: base.coverShare, coverAfter: f.coverShare,
+      car: f.car, carBefore: base.car, finance: f
+    };
+  }
+
+  /*
+   * The best battery for a given set of panels. Sizes from 1 kWh up are run through the same
+   * half-hourly model as the money figures; the ideal size is the one with the best 25-year gain
+   * (including a replacement when the battery wears out), but never bigger than the smallest size
+   * that already gives 95% of the most any battery could save.
+   */
+  function idealBattery(monthlyGen, kwp, opts, maxKwh) {
     var o = Object.assign({}, DEFAULTS, opts || {}, { batteryKwh: 0 });
     var base = finance(monthlyGen, kwp, o);
-    var curve = [], best = null, maxSaving = 0;
-    for (var kwh = 1; kwh <= 20 + 1e-9; kwh += 0.5) {
-      var f = finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: kwh }));
-      var point = {
-        kwh: kwh, cost: f.batteryCost, saving: f.savingYear1 - base.savingYear1, gain: f.net - base.net,
-        selfUseShare: f.selfUseShare, coverShare: f.coverShare
-      };
-      curve.push(point);
-      maxSaving = Math.max(maxSaving, point.saving);
-      if (!best || point.gain > best.gain + 1e-6) best = point;
+    var top = Math.max(20, maxKwh || 0), curve = [], best = null, maxSaving = 0;
+    for (var kwh = 1; kwh <= top + 1e-9; kwh += kwh < 10 ? 0.5 : 1) {
+      var p = batteryFigures(monthlyGen, kwp, o, kwh, base);
+      curve.push(p);
+      maxSaving = Math.max(maxSaving, p.yearlySaving);
+      if (!best || p.gain > best.gain + 1e-6) best = p;
     }
-    // smallest size that already gives 95% of the most any battery could save here
-    var useful = curve.filter(function (p) { return p.saving >= 0.95 * maxSaving; })[0] || curve[curve.length - 1];
+    var useful = curve.filter(function (p) { return p.yearlySaving >= 0.95 * maxSaving; })[0] || curve[curve.length - 1];
     var pickIt = best.gain > 0 ? (best.kwh <= useful.kwh ? best : useful) : useful;
-    return {
-      kwh: pickIt.kwh,
+    return Object.assign({}, pickIt, {
       usefulKwh: useful.kwh,
       worthIt: best.gain > 0,
-      cost: pickIt.cost,
-      yearlySaving: pickIt.saving,
-      payback: pickIt.saving > 0 ? pickIt.cost / pickIt.saving : null,
-      gain: pickIt.gain,
-      selfUseBefore: base.selfUseShare, selfUseAfter: pickIt.selfUseShare,
-      coverBefore: base.coverShare, coverAfter: pickIt.coverShare,
-      curve: curve
-    };
+      curve: curve.map(function (p) { return { kwh: p.kwh, cost: p.cost, saving: p.yearlySaving, gain: p.gain }; })
+    });
+  }
+
+  /*
+   * The biggest battery these panels can fill: the spare solar (after running the house and heat
+   * pump, not the car) on a sunny day in the best month, rounded up to the next 0.5 kWh.
+   */
+  function maxBattery(monthlyGen, opts) {
+    var o = Object.assign({}, DEFAULTS, opts || {});
+    var shape = o.dayShape || solarDayShape(o.lat || 51.8, o.lng == null ? -1.3 : o.lng, o.planes);
+    var best = 0, bestMonth = 0;
+    for (var m = 0; m < 12; m++) {
+      var house = houseDay(m, o), hp = heatPumpDay(m, o), spare = 0;
+      for (var k = 0; k < STEPS; k++) {
+        var pv = shape[m][k] * monthlyGen[m] / DAYS_IN_MONTH[m] * WEATHER[0].f;
+        spare += Math.max(0, pv - house[k] - hp[k]);
+      }
+      if (spare > best) { best = spare; bestMonth = m; }
+    }
+    var kwh = Math.ceil(best * BAT_EFF / BAT_USABLE * 2) / 2;
+    return { kwh: Math.min(kwh, 40), month: bestMonth, spare: best };
+  }
+
+  /*
+   * Three battery choices: sized for the house alone (as if there were no car), sized with the
+   * car's charging included, and the biggest the panels can fill. Each is costed for the household
+   * as it is (car included when there is one).
+   */
+  function batteryOptions(monthlyGen, kwp, opts) {
+    var o = Object.assign({}, DEFAULTS, opts || {}, { batteryKwh: 0 });
+    var base = finance(monthlyGen, kwp, o);
+    var max = maxBattery(monthlyGen, o);
+    var homeIdeal = idealBattery(monthlyGen, kwp, Object.assign({}, o, { car: 0 }), max.kwh);
+    var home = batteryFigures(monthlyGen, kwp, o, homeIdeal.kwh, base);
+    home.worthIt = homeIdeal.worthIt;
+    var car = null;
+    if (o.car) {
+      var carIdeal = idealBattery(monthlyGen, kwp, o, max.kwh);
+      car = batteryFigures(monthlyGen, kwp, o, carIdeal.kwh, base);
+      car.worthIt = carIdeal.worthIt;
+    }
+    var biggest = max.kwh >= 1 ? batteryFigures(monthlyGen, kwp, o, Math.max(1, max.kwh), base) : null;
+    if (biggest) { biggest.month = max.month; biggest.worthIt = biggest.gain > 0; }
+    return { home: home, car: car, max: biggest, base: base };
   }
 
   /*
@@ -885,7 +1216,14 @@
     finance: finance,
     bestSize: bestSize,
     idealBattery: idealBattery,
+    batteryFigures: batteryFigures,
+    maxBattery: maxBattery,
+    batteryOptions: batteryOptions,
     batteryPrice: batteryPrice,
+    solarDayShape: solarDayShape,
+    simulateYear: simulateYear,
+    inWindow: inWindow,
+    windowSteps: windowSteps,
     sum: sum
   };
 

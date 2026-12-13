@@ -382,3 +382,86 @@ test('ideal battery: home rarely in during the day needs more storage than home 
   const home = S.idealBattery(per, 4.4, { homeDay: 0.65 });
   assert.ok(out.usefulKwh >= home.usefulKwh, `${out.usefulKwh} vs ${home.usefulKwh}`);
 });
+
+/* ---------------- half-hourly model: car, heat pump, night rate, battery choices ---------------- */
+
+const G35 = S.yieldPerKwp(LAT, 35, 180, 14).monthly.map(x => x * 3.5);
+const CAR = { car: 1, carKwh: 15, carCharges: 5 };
+
+test('charging windows wrap past midnight', () => {
+  assert.ok(S.inWindow(23.75, 23.5, 5.5) && S.inWindow(2, 23.5, 5.5) && !S.inWindow(12, 23.5, 5.5));
+  assert.ok(S.inWindow(10, 9, 17) && !S.inWindow(17, 9, 17));
+  const w = S.windowSteps(18, 7);
+  assert.strictEqual(w.length, 26);
+  assert.strictEqual(w[0], 36);
+  assert.strictEqual(w[w.length - 1], 13);
+});
+
+test('car energy adds up to charges a week x kWh per charge, and every kWh has a source', () => {
+  const f = S.finance(G35, 3.5, Object.assign({ batteryKwh: 5 }, CAR));
+  const expected = 15 * 5 / 7 * 365;
+  assert.ok(Math.abs(f.car.total - expected) < 1, `${f.car.total} vs ${expected}`);
+  const parts = f.car.solar + f.car.battery + f.car.gridDay + f.car.gridNight;
+  assert.ok(Math.abs(parts - f.car.total) < 1, `${parts} vs ${f.car.total}`);
+  assert.ok(f.selfUse + f.exported <= f.generation + 1e-6);
+});
+
+test('overnight charging gets no solar directly; the home battery passes some on, unless told not to', () => {
+  const night = S.finance(G35, 3.5, Object.assign({ carStart: 18, carEnd: 7 }, CAR));
+  assert.ok(night.car.solar < 0.01 * night.car.total, `solar ${night.car.solar}`);
+  const withBat = S.finance(G35, 3.5, Object.assign({ carStart: 18, carEnd: 7, batteryKwh: 5 }, CAR));
+  assert.ok(withBat.car.battery > 200, `battery ${withBat.car.battery}`);
+  const noBat = S.finance(G35, 3.5, Object.assign({ carStart: 18, carEnd: 7, batteryKwh: 5, carFromBattery: 0 }, CAR));
+  assert.strictEqual(noBat.car.battery, 0);
+});
+
+test('a solar-following charger in the daytime uses far more solar than a plain one', () => {
+  const plain = S.finance(G35, 3.5, Object.assign({ carStart: 9, carEnd: 17 }, CAR));
+  const smart = S.finance(G35, 3.5, Object.assign({ carStart: 9, carEnd: 17, carSolar: 1 }, CAR));
+  assert.ok(smart.car.solar > 2 * plain.car.solar, `${smart.car.solar} vs ${plain.car.solar}`);
+  assert.ok(smart.savingYear1 > plain.savingYear1);
+  assert.ok(Math.abs(smart.car.total - plain.car.total) < 1);
+});
+
+test('a window too short for the charge is reported', () => {
+  const f = S.finance(G35, 3.5, Object.assign({}, CAR, { carStart: 1, carEnd: 2, carPower: 7 }));
+  // 1 hour at 7 kW = 7 kWh of the 15 kWh needed
+  assert.ok(f.car.short > 0);
+  assert.ok(Math.abs(f.car.total - 7 * 5 / 7 * 365) < 1);
+});
+
+test('night rate: the car charges on cheap power and a battery fills at night', () => {
+  const o = Object.assign({ offPeak: 1, carStart: 23.5, carEnd: 5.5 }, CAR);
+  const flat = S.finance(G35, 3.5, Object.assign({}, CAR, { carStart: 23.5, carEnd: 5.5 }));
+  const tou = S.finance(G35, 3.5, o);
+  assert.ok(Math.abs(tou.car.gridNight - tou.car.total) < 1);
+  assert.ok(tou.billBefore < flat.billBefore);
+  const bat = S.finance(G35, 3.5, Object.assign({ batteryKwh: 8 }, o));
+  assert.ok(bat.gridToBattery > 500, `grid to battery ${bat.gridToBattery}`);
+  assert.ok(bat.billAfter < tou.billAfter);
+});
+
+test('heat pump: extra use, mostly in winter', () => {
+  const f = S.finance(G35, 3.5, { heatPump: 1, heatPumpKwh: 3500 });
+  assert.ok(Math.abs(f.heatPumpUse - 3500) < 1);
+  const jan = f.monthly[0].use - f.monthly[0].house, jul = f.monthly[6].use - f.monthly[6].house;
+  assert.ok(jan > 4 * jul, `jan ${jan} jul ${jul}`);
+});
+
+test('three battery choices: max is the biggest; overnight car charging needs at least the home size', () => {
+  const opts = S.batteryOptions(G35, 3.5, Object.assign({ carStart: 18, carEnd: 7 }, CAR));
+  assert.ok(opts.home && opts.car && opts.max);
+  assert.ok(opts.car.kwh >= opts.home.kwh, `car ${opts.car.kwh} home ${opts.home.kwh}`);
+  assert.ok(opts.max.kwh >= opts.car.kwh && opts.max.kwh >= opts.home.kwh);
+  const bigger = S.maxBattery(G35.map(x => x * 2), {});
+  assert.ok(bigger.kwh > S.maxBattery(G35, {}).kwh);
+  const noCar = S.batteryOptions(G35, 3.5, {});
+  assert.strictEqual(noCar.car, null);
+});
+
+test('summer solar arrives later on the clock (British Summer Time)', () => {
+  const shape = S.solarDayShape(LAT, -1.29, [{ tilt: 35, azimuth: 180, weight: 1 }]);
+  const centre = row => row.reduce((a, x, i) => a + x * (i * 0.5 + 0.25), 0);
+  assert.ok(Math.abs(centre(shape[0]) - 12.1) < 0.4, `jan ${centre(shape[0])}`);
+  assert.ok(Math.abs(centre(shape[6]) - 13.1) < 0.4, `jul ${centre(shape[6])}`);
+});
