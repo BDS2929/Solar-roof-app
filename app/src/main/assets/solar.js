@@ -837,6 +837,115 @@
    * direct use saturates smoothly as generation grows. A battery moves leftover daytime
    * generation into the evening, limited by its size, the leftover and the evening demand.
    */
+  /* ------------------------------------------------------------------ photo perspective */
+
+  /* Solves A x = b (n x n) by Gaussian elimination with partial pivoting; null if singular. */
+  function solveLinear(A, b) {
+    var n = b.length, M = A.map(function (row, i) { return row.concat([b[i]]); });
+    for (var c = 0; c < n; c++) {
+      var piv = c;
+      for (var r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+      if (Math.abs(M[piv][c]) < 1e-12) return null;
+      var t = M[c]; M[c] = M[piv]; M[piv] = t;
+      for (var r2 = c + 1; r2 < n; r2++) {
+        var f = M[r2][c] / M[c][c];
+        for (var k = c; k <= n; k++) M[r2][k] -= f * M[c][k];
+      }
+    }
+    var x = new Array(n);
+    for (var i = n - 1; i >= 0; i--) {
+      var sAcc = M[i][n];
+      for (var j = i + 1; j < n; j++) sAcc -= M[i][j] * x[j];
+      x[i] = sAcc / M[i][i];
+    }
+    return x;
+  }
+
+  function mul3(A, B) {
+    var C = new Array(9);
+    for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) {
+      C[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j];
+    }
+    return C;
+  }
+
+  function invertH(H) {
+    var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7], i = H[8];
+    var A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    var det = a * A + b * B + c * C;
+    if (Math.abs(det) < 1e-15) return null;
+    return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det,
+      B / det, (a * i - c * g) / det, -(a * f - c * d) / det,
+      C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+  }
+
+  function applyH(H, p) {
+    var w = H[6] * p.x + H[7] * p.y + H[8];
+    return { x: (H[0] * p.x + H[1] * p.y + H[2]) / w, y: (H[3] * p.x + H[4] * p.y + H[5]) / w };
+  }
+
+  /*
+   * Maps points on a flat surface between two views: here from the roof seen from above (metres)
+   * to a photo of it (pixels). A photo of a flat roof slope is a perspective view of it, so 4 or
+   * more matching points fix the mapping (least squares when there are more, coordinates
+   * normalised first for accuracy). With 3 points only an affine fit is possible.
+   * Returns { H, rms } (rms = average error in destination units at the given points), or null.
+   */
+  function homography(src, dst) {
+    var n = Math.min(src.length, dst.length);
+    if (n < 3) return null;
+    function normaliser(pts) {
+      var mx = 0, my = 0, d = 0;
+      pts.forEach(function (p) { mx += p.x; my += p.y; });
+      mx /= pts.length; my /= pts.length;
+      pts.forEach(function (p) { d += Math.sqrt((p.x - mx) * (p.x - mx) + (p.y - my) * (p.y - my)); });
+      var k = d > 0 ? Math.SQRT2 * pts.length / d : 1;
+      return [k, 0, -k * mx, 0, k, -k * my, 0, 0, 1];
+    }
+    var Ts = normaliser(src.slice(0, n)), Td = normaliser(dst.slice(0, n));
+    var a = src.slice(0, n).map(function (p) { return applyH(Ts, p); });
+    var b = dst.slice(0, n).map(function (p) { return applyH(Td, p); });
+    var Hn;
+    if (n === 3) {
+      var A6 = [], b6 = [];
+      for (var i = 0; i < 3; i++) {
+        A6.push([a[i].x, a[i].y, 1, 0, 0, 0]); b6.push(b[i].x);
+        A6.push([0, 0, 0, a[i].x, a[i].y, 1]); b6.push(b[i].y);
+      }
+      var x6 = solveLinear(A6, b6);
+      if (!x6) return null;
+      Hn = [x6[0], x6[1], x6[2], x6[3], x6[4], x6[5], 0, 0, 1];
+    } else {
+      var AtA = [], Atb = new Array(8).fill(0);
+      for (var r = 0; r < 8; r++) AtA.push(new Array(8).fill(0));
+      var addRow = function (row, val) {
+        for (var p = 0; p < 8; p++) {
+          Atb[p] += row[p] * val;
+          for (var q = 0; q < 8; q++) AtA[p][q] += row[p] * row[q];
+        }
+      };
+      for (var k2 = 0; k2 < n; k2++) {
+        var X = a[k2].x, Y = a[k2].y, u = b[k2].x, v = b[k2].y;
+        addRow([X, Y, 1, 0, 0, 0, -X * u, -Y * u], u);
+        addRow([0, 0, 0, X, Y, 1, -X * v, -Y * v], v);
+      }
+      var x8 = solveLinear(AtA, Atb);
+      if (!x8) return null;
+      Hn = x8.concat([1]);
+    }
+    var TdInv = invertH(Td);
+    if (!TdInv) return null;
+    var H = mul3(TdInv, mul3(Hn, Ts));
+    if (Math.abs(H[8]) > 1e-15) H = H.map(function (x) { return x / H[8]; });
+    var err = 0;
+    for (var m = 0; m < n; m++) {
+      var q2 = applyH(H, src[m]);
+      if (!isFinite(q2.x) || !isFinite(q2.y)) return null;
+      err += (q2.x - dst[m].x) * (q2.x - dst[m].x) + (q2.y - dst[m].y) * (q2.y - dst[m].y);
+    }
+    return { H: H, rms: Math.sqrt(err / n) };
+  }
+
   /* ------------------------------------------------------------------ half-hourly energy model */
 
   /* Is clock time t (hours) inside a window that may run past midnight? */
@@ -1299,6 +1408,9 @@
     batteryOptions: batteryOptions,
     batteryPrice: batteryPrice,
     solarDayShape: solarDayShape,
+    homography: homography,
+    applyH: applyH,
+    invertH: invertH,
     simulateYear: simulateYear,
     inWindow: inWindow,
     windowSteps: windowSteps,

@@ -238,7 +238,7 @@
   var lastRects = '';
   function reportUi() {
     var rects = [];
-    ['bar', 'sheet', 'overlay'].forEach(function (id) {
+    ['bar', 'sheet', 'overlay', 'photo'].forEach(function (id) {
       var el = document.getElementById(id);
       if (!el || el.hidden || el.classList.contains('hidden')) return;
       var r = el.getBoundingClientRect();
@@ -252,7 +252,7 @@
   window.NativeMaps.reportUi = reportUi;
 
   function watch() {
-    var ids = ['bar', 'sheet', 'overlay'];
+    var ids = ['bar', 'sheet', 'overlay', 'photo'];
     if (window.ResizeObserver) {
       var ro = new ResizeObserver(reportUi);
       ids.forEach(function (id) { var el = document.getElementById(id); if (el) ro.observe(el); });

@@ -539,3 +539,27 @@ test('obstacles: panels never overlap each other, whichever layout wins', () => 
     assert.ok(r.count <= r.freeCount);
   }
 });
+
+/* ---------------- roof photo: perspective mapping ---------------- */
+
+test('photo perspective: 4 corners fix the mapping, other roof points land where they should', () => {
+  // a made-up camera view of a 10 m x 6 m roof: a true perspective map
+  const T = [80, 12, 300, -6, 40, 900, 0.004, 0.02, 1];
+  const roof = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 6 }, { x: 0, y: 6 }];
+  const photo = roof.map(p => S.applyH(T, p));
+  const fit = S.homography(roof, photo);
+  assert.ok(fit && fit.rms < 1e-6, JSON.stringify(fit));
+  const vent = { x: 3.7, y: 2.2 }, seen = S.applyH(T, vent);
+  const back = S.applyH(S.invertH(fit.H), seen);
+  assert.ok(Math.hypot(back.x - vent.x, back.y - vent.y) < 1e-6, JSON.stringify(back));
+  // more points with a little tapping error: least squares, small error back on the roof
+  const more = roof.concat([{ x: 5, y: 0 }, { x: 5, y: 6 }]);
+  const noisy = more.map((p, i) => { const q = S.applyH(T, p); return { x: q.x + (i % 2 ? 1.5 : -1.5), y: q.y + (i % 3 ? 1 : -1) }; });
+  const fit2 = S.homography(more, noisy);
+  const back2 = S.applyH(S.invertH(fit2.H), seen);
+  assert.ok(Math.hypot(back2.x - vent.x, back2.y - vent.y) < 0.05, JSON.stringify(back2));
+  assert.ok(fit2.rms > 0.5 && fit2.rms < 3);
+  // 3 corners: affine fit; collinear points: no fit
+  assert.ok(S.homography(roof.slice(0, 3), photo.slice(0, 3)));
+  assert.strictEqual(S.homography([{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }], photo.slice(0, 3)), null);
+});

@@ -973,6 +973,8 @@
     return '<h3>Obstacles</h3>' +
       '<p class="muted small">Mark anything the panels must avoid: a roof window, chimney or dormer as an area, a vent pipe, flue or aerial as a dot.</p>' +
       '<div class="row"><button class="btn grow" id="obsArea">＋ Area</button><button class="btn grow" id="obsDot">＋ Dot</button></div>' +
+      '<button class="btn block" id="obsPhoto" style="margin-top:8px">' + (f.photo && f.photo.fit ? 'Open the roof photo' : 'Use a photo of this roof') + '</button>' +
+      '<p class="muted small">With a photo from the street or garden you can see the panels on your real roof and mark obstacles on it.</p>' +
       (obs.length ? '<p class="muted small">' + [areas ? plural(areas, 'area') : '', dots ? plural(dots, 'dot') : ''].filter(Boolean).join(' and ') +
         ' marked in red' + (lost > 0 ? ': ' + plural(lost, 'panel') + ' fewer because of them' : ': no panels lost') +
         '. Tap one on the map to remove it. <span class="a" id="obsClear">Remove all</span></p>' : '');
@@ -1067,6 +1069,15 @@
     on('results', 'click', backToResults);
     on('obsArea', 'click', startObstacleArea);
     on('obsDot', 'click', startObstacleDot);
+    on('obsPhoto', 'click', function () {
+      if (!window.RoofPhoto) return;
+      var idx = state.editing;
+      window.RoofPhoto.open({
+        face: f, index: idx, settings: settings, toast: toast,
+        relayout: function () { relayoutAll(); },
+        onClose: function () { if (state.faces[idx] === f) { state.editing = idx; showFaceEditor(); } }
+      });
+    });
     on('obsClear', 'click', function () { f.obstacles = []; refreshFace(); toast('Obstacles removed'); });
     on('delFace', 'click', function () {
       state.faces.splice(state.editing, 1);
@@ -1800,6 +1811,7 @@
   /* ------------------------------------------------------------------ back button */
 
   window.onBack = function () {
+    if (window.RoofPhoto && window.RoofPhoto.isOpen()) return window.RoofPhoto.back();
     if (!$('overlay').hidden && mapsReady) { $('overlay').hidden = true; return true; }
     if (state.mode === 'drawing') {
       if (state.drawPts.length) { state.drawPts.pop(); redrawDraft(); renderDrawSheet(); }

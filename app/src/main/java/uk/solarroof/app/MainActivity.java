@@ -85,6 +85,11 @@ public class MainActivity extends Activity {
     private static final String TAG = "SolarRoof";
     private static final String MAP_STATE = "map-state";
     private static final int REQ_LOCATION = 7;
+    private static final int REQ_PHOTO = 8;
+
+    // Roof photos: the page's file input asks for one; the camera writes into the phone's Pictures
+    private android.webkit.ValueCallback<Uri[]> photoCallback;
+    private Uri cameraUri;
 
     private TouchRouter root;
     private WebView web;
@@ -155,6 +160,11 @@ public class MainActivity extends Activity {
                 public boolean onConsoleMessage(ConsoleMessage m) {
                     Log.d(TAG, m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
                     return true;
+                }
+
+                @Override
+                public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
+                    return choosePhoto(callback, params != null && params.isCaptureEnabled());
                 }
             });
             web.setWebViewClient(new WebViewClient() {
@@ -753,6 +763,76 @@ public class MainActivity extends Activity {
     /** Sends a result back to the page: window.__native(id, ok, data). */
     private void reply(final String id, final boolean ok, final String data) {
         js("window.__native && window.__native(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(data == null ? "" : data) + ")");
+    }
+
+    /* ------------------------------------------------------------------ roof photos */
+
+    /*
+     * Camera (when the page asks to take a photo) or the phone's photos. The camera writes a full
+     * size picture into Pictures/Solar Roof (Android 10+, no storage permission needed); older
+     * phones choose from their photos.
+     */
+    private boolean choosePhoto(android.webkit.ValueCallback<Uri[]> callback, boolean camera) {
+        if (photoCallback != null) photoCallback.onReceiveValue(null);
+        photoCallback = callback;
+        cameraUri = null;
+        try {
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("image/*");
+            Intent shoot = null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "roof-" + System.currentTimeMillis() + ".jpg");
+                cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Solar Roof");
+                cameraUri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                if (cameraUri != null) {
+                    shoot = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                    shoot.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, cameraUri);
+                    shoot.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+            }
+            Intent go;
+            if (camera && shoot != null) {
+                go = shoot;
+            } else {
+                go = Intent.createChooser(pick, "Roof photo");
+                if (shoot != null) go.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{shoot});
+            }
+            startActivityForResult(go, REQ_PHOTO);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "photo", t);
+            dropCameraUri();
+            photoCallback.onReceiveValue(null);
+            photoCallback = null;
+            return true;
+        }
+    }
+
+    private void dropCameraUri() {
+        if (cameraUri == null) return;
+        try { getContentResolver().delete(cameraUri, null, null); } catch (Throwable ignored) { }
+        cameraUri = null;
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PHOTO) return;
+        Uri result = null;
+        if (resultCode == RESULT_OK) {
+            if (data != null && data.getData() != null) result = data.getData();
+            else if (cameraUri != null) result = cameraUri;
+        }
+        if (result == null || !result.equals(cameraUri)) dropCameraUri();
+        cameraUri = null;
+        if (photoCallback != null) {
+            photoCallback.onReceiveValue(result != null ? new Uri[]{result} : null);
+            photoCallback = null;
+        }
     }
 
     /* ------------------------------------------------------------------ location */
