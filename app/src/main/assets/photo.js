@@ -29,7 +29,8 @@
 
   /* ------------------------------------------------------------------ photo data on the zone */
 
-  function photo() { return ctx && (ctx.face ? ctx.face.photo : ctx.draft); }
+  function photo() { return ctx && (ctx.report ? ctx.groups[ctx.gi] : ctx.face ? ctx.face.photo : ctx.draft); }
+  function reporting() { return !!(ctx && ctx.report); }
   function drafting() { return !!(ctx && ctx.newZone); }
   function projection() {
     var p = photo();
@@ -121,6 +122,7 @@
   /* Back button: step back inside the photo screen first. */
   function back() {
     if (!ctx) return false;
+    if (reporting()) { close(); return true; }
     if (drafting()) {
       if (tool === 'parea' && areaPts.length) { areaPts.pop(); render(); panel(); return true; }
       if (tool === 'pdot' || tool === 'parea') { tool = 'pobs'; areaPts = []; render(); panel(); return true; }
@@ -173,8 +175,10 @@
 
   function sizeCanvas() {
     var r = dom.stage.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-    dom.canvas.width = Math.max(1, Math.round(r.width * dpr));
-    dom.canvas.height = Math.max(1, Math.round(r.height * dpr));
+    var w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+    // setting a canvas size clears it, so only when it really changes
+    if (dom.canvas.width !== w) dom.canvas.width = w;
+    if (dom.canvas.height !== h) dom.canvas.height = h;
     dom.canvas.style.width = r.width + 'px';
     dom.canvas.style.height = r.height + 'px';
   }
@@ -215,6 +219,7 @@
     g.scale(view.s, view.s);
     g.drawImage(p.canvas, 0, 0);
     g.restore();
+    if (reporting()) { drawReport(g); return; }
     if (drafting()) drawDraft(g);
     else if (p.fit) drawOverlay(g);
     if (!drafting()) drawCorners(g);
@@ -251,7 +256,7 @@
         if (!q) return;
         path(g, q);
         g.fillStyle = 'rgba(16,24,48,0.9)'; g.fill();
-        drawCells(g, pn);
+        drawCells(g, pn, f, function (ll) { return planToImg(planOf(ll)); });
         path(g, q);
         g.lineWidth = 1.4; g.strokeStyle = 'rgba(214,222,236,0.95)'; g.stroke();
       });
@@ -265,14 +270,15 @@
     });
   }
 
-  /* Cell lines on a panel (6 across the short side, 10 along the long side), drawn in perspective. */
-  function drawCells(g, pn) {
-    var f = ctx.face, c = pn.corners, cosP = Math.cos((f.pitch || 0) * Math.PI / 180);
-    var p0 = planOf(c[0]), p1 = planOf(c[1]), p3 = planOf(c[3]);
+  /* Cell lines on a panel (6 across the short side, 10 along the long side), drawn in perspective.
+     toImg maps a lat/lng on the roof to photo pixels (null if behind the camera). */
+  function drawCells(g, pn, face, toImg) {
+    var c = pn.corners, cosP = Math.cos((face.pitch || 0) * Math.PI / 180), pr = S.projection(c[0].lat, c[0].lng);
+    var p0 = pr.toXY(c[0]), p1 = pr.toXY(c[1]), p3 = pr.toXY(c[3]);
     var e1 = Math.sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
     var e2 = Math.sqrt((p3.x - p0.x) * (p3.x - p0.x) + (p3.y - p0.y) * (p3.y - p0.y)) / cosP;
     var ns = e1 >= e2 ? 10 : 6, nt = e1 >= e2 ? 6 : 10;
-    function at(sv, tv) { return planToImg({ x: p0.x + sv * (p1.x - p0.x) + tv * (p3.x - p0.x), y: p0.y + sv * (p1.y - p0.y) + tv * (p3.y - p0.y) }); }
+    function at(sv, tv) { return toImg(pr.toLL({ x: p0.x + sv * (p1.x - p0.x) + tv * (p3.x - p0.x), y: p0.y + sv * (p1.y - p0.y) + tv * (p3.y - p0.y) })); }
     g.beginPath();
     var k, a, b;
     for (k = 1; k < ns; k++) { a = at(k / ns, 0); b = at(k / ns, 1); if (a && b) { var sa = toScreen(a), sb = toScreen(b); g.moveTo(sa.x, sa.y); g.lineTo(sb.x, sb.y); } }
@@ -289,6 +295,79 @@
       out.push(pr.toLL({ x: Math.cos(A) * a + Math.sin(A) * b, y: -Math.sin(A) * a + Math.cos(A) * b }));
     }
     return out;
+  }
+
+  /* ------------------------------------------------------------------ report: the chosen panels on the photo */
+
+  function faceToImg(face, ll) {
+    var p = face.photo, q = S.projection(p.ref.lat, p.ref.lng).toXY(ll), H = p.fit.H;
+    var w = H[6] * q.x + H[7] * q.y + H[8];
+    if (w <= 1e-9) return null;
+    return S.applyH(H, q);
+  }
+
+  function drawReport(g) {
+    if (!ctx.showPanels) return;
+    var grp = photo();
+    grp.faces.forEach(function (z) {
+      var f = z.face, toImg = function (ll) { return faceToImg(f, ll); };
+      if (!f.photo || !f.photo.fit || !f.layout) return;
+      f.layout.panels.forEach(function (pn, i) {
+        var q = [];
+        for (var k = 0; k < 4; k++) { var m = toImg(pn.corners[k]); if (!m) return; q.push(m); }
+        path(g, q);
+        if (z.chosen[i]) {
+          g.fillStyle = 'rgba(16,24,48,0.92)'; g.fill();
+          drawCells(g, pn, f, toImg);
+          path(g, q);
+          g.lineWidth = 1.4; g.strokeStyle = 'rgba(214,222,236,0.95)'; g.stroke();
+        } else if (ctx.showSpare) {
+          g.setLineDash([4, 3]); g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,0.55)'; g.stroke(); g.setLineDash([]);
+        }
+      });
+    });
+  }
+
+  function reportPanel() {
+    var grp = photo(), many = ctx.groups.length > 1;
+    dom.title.textContent = 'Your roof' + (many ? ' · photo ' + (ctx.gi + 1) : '');
+    var zones = grp.faces.map(function (z) { return z.index + 1; });
+    var shown = grp.faces.reduce(function (a, z) { return a + Object.keys(z.chosen).length; }, 0);
+    dom.panel.innerHTML =
+      '<div class="seg"><button id="rpSat">Satellite</button><button class="on">Photo</button></div>' +
+      (ctx.summary ? '<div style="margin-top:10px">' + ctx.summary + '</div>' : '') +
+      '<p class="muted small" style="margin:8px 0 6px">' + plural(shown, 'panel') + ' of this design ' + (shown === 1 ? 'is' : 'are') + ' on this photo (zone' + (zones.length > 1 ? 's ' : ' ') + zones.join(', ') + '). Two fingers to zoom.</p>' +
+      '<div class="chips">' +
+      '<button class="chip' + (ctx.showPanels ? ' on' : '') + '" id="rpBefore">' + (ctx.showPanels ? 'Panels on' : 'Panels off') + '</button>' +
+      '<button class="chip' + (ctx.showSpare ? ' on' : '') + '" id="rpSpare">Spare spaces</button>' +
+      (many ? ctx.groups.map(function (gr, i) { return '<button class="chip' + (i === ctx.gi ? ' on' : '') + '" data-rpg="' + i + '">Photo ' + (i + 1) + '</button>'; }).join('') : '') +
+      '</div>';
+    on('rpSat', function () { var go = ctx.onSatellite; hide(); if (go) go(); });
+    on('rpBefore', function () { ctx.showPanels = !ctx.showPanels; render(); reportPanel(); });
+    on('rpSpare', function () { ctx.showSpare = !ctx.showSpare; render(); reportPanel(); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-rpg]'), function (b) {
+      b.addEventListener('click', function () { ctx.gi = +b.getAttribute('data-rpg'); fitView(); render(); reportPanel(); });
+    });
+  }
+
+  /*
+   * The design on the photos: groups = [{ canvas, faces: [{ face, index, chosen: { panelIndex: true } }] }],
+   * one group per photo (zones outlined on the same photo share it).
+   */
+  function openReport(opts) {
+    ctx = Object.assign({ report: true, gi: 0, showPanels: true, showSpare: false }, opts);
+    tool = 'report';
+    areaPts = []; pending = null; gesture = null; pointers = {};
+    dom.root.hidden = false;
+    if (window.NativeMaps && window.NativeMaps.reportUi) window.NativeMaps.reportUi();
+    requestAnimationFrame(function () { sizeCanvas(); fitView(); render(); panel(); });
+  }
+
+  /* Closes without going back anywhere (the caller decides). */
+  function hide() {
+    dom.root.hidden = true;
+    ctx = null;
+    if (window.NativeMaps && window.NativeMaps.reportUi) window.NativeMaps.reportUi();
   }
 
   /* Starting on the photo: the slope being outlined and the obstacles marked on it. */
@@ -413,7 +492,7 @@
     var k = tool === 'corner' || tool === 'look' || tool === 'outline' || tool === 'pobs' ? cornerNear(at.x, at.y) : -1;
     if (k >= 0) { gesture = { type: 'corner', k: k }; pending = toImg(at.x, at.y); }
     else if (tool === 'corner' && nextCorner() < 0) gesture = { type: 'pan', start: at, ox: view.ox, oy: view.oy };
-    else if (tool === 'look' || tool === 'pobs') gesture = { type: 'pan', start: at, ox: view.ox, oy: view.oy };
+    else if (tool === 'look' || tool === 'pobs' || tool === 'report') gesture = { type: 'pan', start: at, ox: view.ox, oy: view.oy };
     else { gesture = { type: 'place' }; pending = toImg(at.x, at.y); }
     render();
   }
@@ -608,6 +687,7 @@
 
   function panel() {
     if (!ctx) return;
+    if (reporting()) { reportPanel(); return; }
     if (drafting()) { draftPanel(); return; }
     var p = photo(), f = ctx.face, html = '';
     dom.title.textContent = 'Roof photo · zone ' + (ctx.index + 1);
@@ -745,7 +825,7 @@
       var old = cssSize();
       sizeCanvas();
       var now = cssSize();
-      if (Math.abs(now.w - old.w) < 0.5 && Math.abs(now.h - old.h) < 0.5) return;
+      if (Math.abs(now.w - old.w) < 0.5 && Math.abs(now.h - old.h) < 0.5) { render(); return; }
       var zoomedIn = view.s > view.fit * 1.02;
       if (zoomedIn) {
         view.ox += (now.w - old.w) / 2; view.oy += (now.h - old.h) / 2;
@@ -802,6 +882,7 @@
 
   window.RoofPhoto = {
     open: open,
+    openReport: openReport,
     attach: attach,
     refitFace: refitFace,
     close: close,

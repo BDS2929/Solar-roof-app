@@ -156,6 +156,9 @@
   .split { display: flex; height: 12px; border-radius: 6px; overflow: hidden; margin: 10px 0 4px; background: rgba(255,255,255,.08); }
   .split i { display: block; height: 100%; }
   label.f[hidden] { display: none; }
+  .seg { display: flex; background: rgba(255,255,255,.07); border: 1px solid var(--line); border-radius: 12px; padding: 3px; gap: 3px; }
+  .seg button { flex: 1; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; padding: 9px 6px; border-radius: 9px; }
+  .seg button.on { background: var(--sun); color: #0B0F1A; }
   #photo { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 12; background: #05070D; display: flex; flex-direction: column;
     padding-top: var(--safe-top); padding-bottom: var(--safe-bottom); }
   #photo[hidden] { display: none; }

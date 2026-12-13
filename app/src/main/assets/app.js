@@ -1266,6 +1266,68 @@
     on('adjDone', 'click', finishAdjust);
   }
 
+  /* ------------------------------------------------------------------ the report on the photo */
+
+  /* The chosen panels drawn on the roof photos, one view per photo (zones on the same photo together). */
+  function openReportPhoto(sum) {
+    if (!window.RoofPhoto) return;
+    var linked = state.faces.filter(function (f) { return f.photo && f.photo.fit && f.photo.canvas; });
+    if (!linked.length) { noPhotoYet(); return; }
+    var list = panelList().list, chosen = {};
+    list.slice(0, state.n || list.length).forEach(function (it) {
+      var fi = it.face.index;
+      (chosen[fi] = chosen[fi] || {})[it.index] = true;
+    });
+    var groups = [];
+    linked.forEach(function (f) {
+      var idx = state.faces.indexOf(f), grp = null;
+      groups.forEach(function (g) { if (g.canvas === f.photo.canvas) grp = g; });
+      if (!grp) { grp = { canvas: f.photo.canvas, faces: [] }; groups.push(grp); }
+      grp.faces.push({ face: f, index: idx, chosen: chosen[idx] || {} });
+    });
+    // the photo with most of the design first
+    groups.sort(function (a, b) {
+      var c = function (g) { return g.faces.reduce(function (t, z) { return t + Object.keys(z.chosen).length; }, 0); };
+      return c(b) - c(a);
+    });
+    var summary = sum ? '<div class="stats" style="margin:0">' +
+      '<div class="stat sun"><b>' + sum.n + '</b><span>panels · ' + fmt(sum.kwp, 1) + ' kWp</span></div>' +
+      '<div class="stat"><b>' + fmt(sum.fin.generation) + '</b><span>kWh a year</span></div>' +
+      '<div class="stat good"><b>' + (sum.fin.payback ? fmt(sum.fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div></div>' : '';
+    window.RoofPhoto.openReport({
+      groups: groups, summary: summary, toast: toast,
+      onSatellite: function () { showResults({ keepScroll: true }); collapseSheet(); setTimeout(fitRoof, 260); },
+      onClose: function () { showResults({ keepScroll: true }); }
+    });
+  }
+
+  function noPhotoYet() {
+    var rows = state.faces.map(function (f, i) {
+      return '<button class="btn block" data-photozone="' + i + '" style="margin-top:6px">Add a photo to zone ' + (i + 1) +
+        ' <span class="muted small">(' + S.compassName(f.azimuth) + ')</span></button>';
+    }).join('');
+    sheet('<h2>No photo yet</h2>' +
+      '<p class="muted small">Take or choose a photo of a roof slope from the street or garden and line it up with its zone; the design then shows on your real roof, and you can swap between the satellite and photo views.</p>' +
+      rows + '<button class="btn ghost block" id="npBack" style="margin-top:8px">Back to the results</button>');
+    on('npBack', 'click', function () { showResults({ keepScroll: true }); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-photozone]'), function (b) {
+      b.addEventListener('click', function () {
+        var i = +b.getAttribute('data-photozone'), f = state.faces[i];
+        window.RoofPhoto.open({
+          face: f, index: i, settings: settings, toast: toast,
+          relayout: function () { relayoutAll(); },
+          straighten: function () { return straightenZone(f); },
+          unstraighten: function () { unstraightenZone(f); },
+          onClose: function () {
+            state.n = recommendedN();
+            showResults({ keepScroll: true });
+            if (f.photo && f.photo.fit) openReportPhoto(state.lastSum);
+          }
+        });
+      });
+    });
+  }
+
   /* ------------------------------------------------------------------ starting a zone on a photo */
 
   function chooseAnother() {
@@ -1623,7 +1685,7 @@
     ranked.forEach(function (f) {
       (f.face.layout ? f.face.layout.panels : []).forEach(function (p, i) {
         list.push({
-          face: f, poly: f.face.panelPolys[i],
+          face: f, index: i, poly: f.face.panelPolys[i],
           google: f.googleAc ? f.shape.map(function (s) { return s * f.googleAc * W; }) : null,
           builtIn: f.builtIn.monthly.map(function (x) { return x * W; }),
           pvgis: f.pvgis ? f.pvgis.monthly.map(function (x) { return x * W; }) : null
@@ -1718,13 +1780,14 @@
     var maxN = list.length;
 
     var html =
+      '<div class="seg" style="margin-bottom:10px"><button id="viewRoof" class="on">Satellite</button><button id="viewPhoto">Photo</button></div>' +
       '<div class="stats">' +
       '<div class="stat sun"><b>' + n + '</b><span>panels · ' + fmt(kwp, 1) + ' kWp</span></div>' +
       '<div class="stat"><b>' + fmt(fin.generation) + '</b><span>kWh a year</span></div>' +
       '<div class="stat good"><b>' + (fin.payback ? fmt(fin.payback, 1) + ' yrs' : 'never') + '</b><span>payback</span></div>' +
       '</div>' +
 
-      '<button class="btn block ghost" id="viewRoof">See the layout on the roof</button>' +
+
       '<div class="row" style="margin-top:8px">' +
       (state.faces.some(function (f) { return f.auto; }) ? '<button class="btn grow" id="alignBtn">Line up with the photo</button>' : '') +
       '<button class="btn grow" id="clipBtn">' + (state.clip ? 'Redraw my house' : 'Only my house') + '</button>' +
@@ -1820,6 +1883,8 @@
     });
     on('batRemove', 'click', function () { settings.batteryKwh = 0; saveSettings(); showResults({ keepScroll: true }); toast('Battery removed from the figures'); });
     on('viewRoof', 'click', function () { collapseSheet(); setTimeout(fitRoof, 260); });
+    state.lastSum = { n: n, kwp: kwp, fin: fin };
+    on('viewPhoto', 'click', function () { openReportPhoto(state.lastSum); });
     on('alignBtn', 'click', showAlign);
     on('clipBtn', 'click', startClip);
     on('clipClear', 'click', clearClip);
