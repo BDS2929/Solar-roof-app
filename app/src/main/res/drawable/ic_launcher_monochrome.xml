@@ -5,9 +5,8 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M69,35m-9.5,0a9.5,9.5 0,1 1,19 0a9.5,9.5 0,1 1,-19 0" />
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="5.5"
-        android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M35,58V78H73V58" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M51,65h6a2,2 0,0 1,2 2v11h-10v-11a2,2 0,0 1,2 -2z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M20.5,57.4L54,29.2L87.5,57.4L76.6,62.2L54,42.5L31.4,62.2Z" />
+    <!-- the sun with the house cut out of it: the part above the roof and the two pieces under the eaves -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M32.046,61.958A25,25 0,1 1,75.954 61.958L54,42ZM75.932,62L70,62L70,69.209A25,25 0,0 0,75.932 62ZM32.068,62L38,62L38,69.209A25,25 0,0 1,32.068 62Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M50,66h8v12h-8z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M57.60,49.20L60.72,52.03L56.92,55.63L53.80,52.80ZM61.68,52.90L64.32,55.30L60.52,58.90L57.88,56.50ZM65.28,56.17L68.40,59.00L64.60,62.60L61.48,59.77Z" />
 </vector>

@@ -267,14 +267,15 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
   function drawLogo(pdf, x, y, size) {
     var k = size / 76;
     function P(px, py) { return [x + (px - 16) * k, y + (py - 16) * k]; }
-    pdf.rect(x, y, size, size, { fill: '#1A347F', r: 17 * k });
+    pdf.rect(x, y, size, size, { fill: '#0A0A0A', r: 17 * k });
     var sun = [];
-    for (var i = 0; i < 24; i++) { var t = i / 24 * 2 * Math.PI; sun.push(P(69 + 9.5 * Math.cos(t), 35 + 9.5 * Math.sin(t))); }
-    pdf.poly(sun, { fill: '#F8B43A' });
-    pdf.poly([P(32.25, 58), P(32.25, 80.75), P(75.75, 80.75), P(75.75, 58), P(70.25, 58), P(70.25, 75.25), P(37.75, 75.25), P(37.75, 58)], { fill: '#FFFFFF' });
-    pdf.poly([P(49, 65), P(59, 65), P(59, 78), P(49, 78)], { fill: '#FFFFFF' });
-    pdf.poly([P(22, 57), P(54, 30), P(54, 41), P(31, 61)], { fill: '#2E7DE6', stroke: '#FFFFFF', lw: 2.2 * k });
-    pdf.poly([P(54, 30), P(86, 57), P(77, 61), P(54, 41)], { fill: '#2E7DE6', stroke: '#FFFFFF', lw: 2.2 * k });
+    for (var i = 0; i < 48; i++) { var t = i / 48 * 2 * Math.PI; sun.push(P(54 + 25 * Math.cos(t), 50 + 25 * Math.sin(t))); }
+    pdf.poly(sun, { fill: '#FACC15' });
+    pdf.poly([P(32, 62), P(54, 42), P(76, 62), P(70, 62), P(70, 80), P(38, 80), P(38, 62)], { fill: '#0A0A0A' });
+    pdf.poly([P(50, 66), P(58, 66), P(58, 78), P(50, 78)], { fill: '#FACC15' });
+    [[P(57.60, 49.20), P(60.72, 52.03), P(56.92, 55.63), P(53.80, 52.80)],
+      [P(61.68, 52.90), P(64.32, 55.30), P(60.52, 58.90), P(57.88, 56.50)],
+      [P(65.28, 56.17), P(68.40, 59.00), P(64.60, 62.60), P(61.48, 59.77)]].forEach(function (c) { pdf.poly(c, { fill: '#FACC15' }); });
   }
 
   function disclaimer(pdf, y) {

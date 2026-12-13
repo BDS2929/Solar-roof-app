@@ -1,57 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- My Solar Project: a house whose roof is solar panels, with the sun rising behind it.
+<!-- My Solar Project: a black house in front of a yellow sun, with a solar panel on its roof.
      Everything sits inside the 66dp safe zone of the 108dp icon. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- sun -->
-    <path android:pathData="M69,35m-9.5,0a9.5,9.5 0,1 1,19 0a9.5,9.5 0,1 1,-19 0">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear"
-                android:startX="59.5" android:startY="25.5" android:endX="78.5" android:endY="44.5"
-                android:startColor="#FFFDE68A" android:endColor="#FFF59E0B" />
-        </aapt:attr>
-    </path>
-    <!-- walls and door -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="5.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M35,58V78H73V58" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M51,65h6a2,2 0,0 1,2 2v11h-10v-11a2,2 0,0 1,2 -2z" />
-    <!-- roof of solar panels -->
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineJoin="round"
-        android:pathData="M22,57L54,30L54,41L31,61Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear"
-                android:startX="22" android:startY="30" android:endX="86" android:endY="61"
-                android:startColor="#FF38BDF8" android:endColor="#FF1D4ED8" />
-        </aapt:attr>
-    </path>
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineJoin="round"
-        android:pathData="M54,30L86,57L77,61L54,41Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear"
-                android:startX="22" android:startY="30" android:endX="86" android:endY="61"
-                android:startColor="#FF38BDF8" android:endColor="#FF1D4ED8" />
-        </aapt:attr>
-    </path>
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#99FFFFFF"
-        android:strokeWidth="1.3"
-        android:pathData="M32.67,48L38.67,54.33M43.33,39L46.33,47.67M64.67,39L61.67,47.67M75.33,48L69.33,54.33" />
+    <!-- the sun -->
+    <path android:fillColor="#FFFACC15" android:pathData="M29,50a25,25 0,1 1,50 0a25,25 0,1 1,-50 0Z" />
+    <!-- the house, in the background colour, cut out of the sun -->
+    <path android:fillColor="#FF0A0A0A" android:pathData="M32,62L54,42L76,62L70,62L70,80L38,80L38,62Z" />
+    <!-- door -->
+    <path android:fillColor="#FFFACC15" android:pathData="M50,66h8v12h-8z" />
+    <!-- a solar panel of three cells on the right slope -->
+    <path android:fillColor="#FFFACC15" android:pathData="M57.60,49.20L60.72,52.03L56.92,55.63L53.80,52.80ZM61.68,52.90L64.32,55.30L60.52,58.90L57.88,56.50ZM65.28,56.17L68.40,59.00L64.60,62.60L61.48,59.77Z" />
 </vector>

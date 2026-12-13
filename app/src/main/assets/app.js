@@ -153,20 +153,11 @@
 
   /* ------------------------------------------------------------------ setup / maps loading */
 
-  /* The app's logo (a house with a solar roof and the sun), inline so it needs no file. */
+  /* The app's logo (a black house in front of a yellow sun, a solar panel on its roof), inline so it needs no file. */
   function logo(size) {
-    var id = 'lg' + Math.random().toString(36).slice(2, 7);
     return '<svg width="' + size + '" height="' + size + '" viewBox="16 16 76 76" style="flex:none;display:block" aria-hidden="true">' +
-      '<defs><linearGradient id="' + id + 'b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0B1B3F"/><stop offset="1" stop-color="#1E40AF"/></linearGradient>' +
-      '<linearGradient id="' + id + 's" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FDE68A"/><stop offset="1" stop-color="#F59E0B"/></linearGradient>' +
-      '<linearGradient id="' + id + 'p" gradientUnits="userSpaceOnUse" x1="22" y1="30" x2="86" y2="61"><stop offset="0" stop-color="#38BDF8"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>' +
-      '<rect x="16" y="16" width="76" height="76" rx="17" fill="url(#' + id + 'b)"/>' +
-      '<circle cx="69" cy="35" r="9.5" fill="url(#' + id + 's)"/>' +
-      '<path d="M35,58V78H73V58" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<rect x="49" y="65" width="10" height="13" rx="2" fill="#fff"/>' +
-      '<path d="M22,57L54,30L54,41L31,61Z" fill="url(#' + id + 'p)" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>' +
-      '<path d="M54,30L86,57L77,61L54,41Z" fill="url(#' + id + 'p)" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>' +
-      '<path d="M32.67,48L38.67,54.33M43.33,39L46.33,47.67M64.67,39L61.67,47.67M75.33,48L69.33,54.33" stroke="#fff" stroke-opacity="0.6" stroke-width="1.3"/></svg>';
+      '<rect x="16" y="16" width="76" height="76" rx="17" fill="#0A0A0A"/>' +
+      '<circle cx="54" cy="50" r="25" fill="#FACC15"/><path d="M32,62L54,42L76,62L70,62L70,80L38,80L38,62Z" fill="#0A0A0A"/><path d="M50,66h8v12h-8zM57.60,49.20L60.72,52.03L56.92,55.63L53.80,52.80ZM61.68,52.90L64.32,55.30L60.52,58.90L57.88,56.50ZM65.28,56.17L68.40,59.00L64.60,62.60L61.48,59.77Z" fill="#FACC15"/></svg>';
   }
 
   function showSetup(problem, fixLink) {
