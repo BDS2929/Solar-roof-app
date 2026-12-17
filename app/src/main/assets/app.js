@@ -103,7 +103,10 @@
     try { saved = JSON.parse(getPref('settings') || '{}') || {}; } catch (e) { saved = {}; }
     Object.assign(s, saved);
     if (!saved.v && saved.setback === 0.4) s.setback = 0.3;   // the old default edge gap
-    s.v = 2;
+    // before v3 the inverter was inside the fixed cost (old default £1,800); it is now its own cost
+    if ((saved.v || 0) < 3 && saved.fixedCost === 1800) s.fixedCost = S.DEFAULTS.fixedCost;
+    delete s.inverterReplace;
+    s.v = 3;
     return s;
   }
   function saveSettings() {
@@ -1658,7 +1661,7 @@
         ', with ' + s.systemLoss + '% system losses, for each roof zone\'s direction and pitch.',
       'Panels: ' + s.panelWatts + ' W, ' + s.panelLength + ' x ' + s.panelWidth + ' m, laid in rows parallel to the gutter, ' + Math.round(s.setback * 100) + ' cm from the roof edges and ' + Math.round(s.obstacleGap * 100) + ' cm from marked obstacles.',
       'Self-use: a half-hourly model of sunny, average and dull days in each month, with your use, any car charging, heat pump and tariff.',
-      'Money: panels £' + fmt(s.fixedCost) + ' plus £' + fmt(s.costPerKwp) + ' per kWp installed; electricity prices rising ' + s.priceRise + '% a year; panels losing ' + s.degradation + '% a year; a new inverter in year 12' +
+      'Money: panels £' + fmt(s.fixedCost) + ' plus £' + fmt(s.costPerKwp) + ' per kWp installed; inverter £' + fmt(s.inverterCost) + ' plus £' + fmt(s.inverterPerKwp) + ' per kWp; electricity prices rising ' + s.priceRise + '% a year; panels losing ' + s.degradation + '% a year; a new inverter in year 12' +
         (s.batteryKwh > 0 ? ' and a new battery after ' + s.batteryLife + ' years' : '') + '.'
     ];
     if (state.google && state.google.imageryDate) method.push('Google imagery: ' + (state.google.imageryQuality || '') + ', ' + state.google.imageryDate + '.');
@@ -1667,7 +1670,7 @@
       date: dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
       n: R.n, kwp: R.kwp, panelWatts: s.panelWatts, gen: fin.generation, savingYear1: fin.savingYear1, payback: fin.payback,
       net: fin.net, years: s.years, co2Kg: fin.generation * R.co2Factor,
-      pvCost: fin.pvCost, batteryCost: fin.batteryCost, batteryKwh: s.batteryKwh, cost: fin.cost,
+      pvCost: fin.pvCost, inverterCost: fin.inverterCost, batteryCost: fin.batteryCost, batteryKwh: s.batteryKwh, cost: fin.cost,
       billBefore: fin.billBefore, billAfter: fin.billAfter, exportIncome: fin.exportIncome,
       selfUseShare: fin.selfUseShare, coverShare: fin.coverShare,
       zones: zones, monthlyGen: fin.monthly.map(function (m) { return m.gen; }), monthlyUse: fin.monthly.map(function (m) { return m.use; }),
@@ -2363,7 +2366,8 @@
       '</div>') +
       pane('money',
       '<h3>' + ico('money') + 'Costs and savings</h3><div class="card">' +
-      line('System cost', money(fin.cost) + (fin.batteryCost ? '<div class="muted small">panels ' + money(fin.pvCost) + ' + battery ' + money(fin.batteryCost) + '</div>' : '')) +
+      line('System cost', money(fin.cost) + '<div class="muted small">panels ' + money(fin.pvCost) + ' + inverter ' + money(fin.inverterCost) +
+        (fin.batteryCost ? ' + battery ' + money(fin.batteryCost) : '') + '</div>') +
       line('Saving in year one', money(fin.savingYear1) + '<div class="muted small">bills ' + money(fin.billSaving) + ' + export ' + money(fin.exportIncome) + '</div>') +
       line('Electricity bill', money(fin.billBefore) + ' → ' + money(fin.billAfter) + '<div class="muted small">a year, before export payments</div>') +
       line('Used in your home', fmt(fin.selfUseShare * 100) + '% of output<div class="muted small">covers ' + fmt(fin.coverShare * 100) + '% of your ' + fmt(fin.totalUse) + ' kWh</div>') +
@@ -2372,7 +2376,7 @@
       line('CO₂ avoided', fmt(fin.generation * co2Factor / 1000, 1) + ' t a year') +
       '</div>' +
       '<p class="muted small">Electricity ' + settings.importPrice + 'p' + (settings.offPeak ? ' (night ' + settings.offPeakPrice + 'p ' + hhmm(settings.offPeakStart) + '–' + hhmm(settings.offPeakEnd) + ')' : '') + ', export ' + settings.exportPrice + 'p, ' +
-      money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, prices rising ' + settings.priceRise + '% a year. ' + (advancedLevel() ? '<span class="a" id="editAssump">Change</span>' : 'Standard figures.') + '</p>' +
+      money(settings.fixedCost) + ' + ' + money(settings.costPerKwp) + '/kWp, inverter ' + money(settings.inverterCost) + ' + ' + money(settings.inverterPerKwp) + '/kWp (and a new one in year 12), prices rising ' + settings.priceRise + '% a year. ' + (advancedLevel() ? '<span class="a" id="editAssump">Change</span>' : 'Standard figures.') + '</p>' +
       (advancedLevel() ? usageCard(fin) + carCard(fin, gen, kwp, mo) : standardCard(fin) + carCard(fin, gen, kwp, mo)) +
       levelSwitch()) +
       pane('battery', batteryCard(gen, kwp, mo).replace('<h3>Battery</h3>', '')) +
@@ -3053,13 +3057,14 @@
       ['orient', 'Panel orientation', 'orient']
     ]],
     ['Costs', [
-      ['fixedCost', 'Fixed cost: scaffold, inverter, labour (£)', 50],
+      ['fixedCost', 'Fixed cost: scaffold, labour, wiring (£)', 50],
       ['costPerKwp', 'Cost per kWp of panels (£)', 10],
+      ['inverterCost', 'Inverter: fixed part (£)', 50],
+      ['inverterPerKwp', 'Inverter: per kWp (£)', 10],
       ['batteryCostPerKwh', 'Battery cost per kWh (£)', 10],
       ['batteryFixedCost', 'Battery fixed cost (£)', 50],
       ['batteryLife', 'Battery life (years)', 1],
-      ['priceRise', 'Electricity price rise (% a year)', 0.1],
-      ['inverterReplace', 'Inverter replacement in year 12 (£)', 50]
+      ['priceRise', 'Electricity price rise (% a year)', 0.1]
     ]],
     ['Performance', [
       ['systemLoss', 'System losses (%)', 0.5],

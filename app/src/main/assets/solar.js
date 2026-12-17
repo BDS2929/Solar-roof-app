@@ -41,7 +41,9 @@
     exportPrice: 13,        // p/kWh Smart Export Guarantee
     annualUse: 2700,        // kWh a year (Ofgem "medium" household)
     homeDay: 0.5,           // share of use that can happen while the sun is up
-    fixedCost: 1800,        // GBP scaffolding, inverter, labour base
+    fixedCost: 1000,        // GBP scaffolding, labour, wiring and isolators (the inverter is separate)
+    inverterCost: 600,      // GBP inverter, fixed part
+    inverterPerKwp: 100,    // GBP inverter, per kWp (bigger systems need a bigger inverter)
     costPerKwp: 1150,       // GBP per kWp of panels
     batteryKwh: 0,          // kWh battery
     batteryCostPerKwh: 420, // GBP per kWh of battery, installed alongside the panels
@@ -50,7 +52,6 @@
     batteryReplaceShare: 0.6, // replacement cost as a share of today's battery cost
     priceRise: 2,           // % a year electricity price rise
     degradation: 0.5,       // % a year panel output loss
-    inverterReplace: 1000,  // GBP, replaced in year 12
     years: 25,
     co2PerKwh: 0.18,        // kg CO2 per kWh of grid electricity displaced (approximate)
     minPanels: 4,           // smallest group worth fitting on a Google roof face
@@ -1439,6 +1440,12 @@
     return beforeCache[key];
   }
 
+  /* The inverter for a system of this size, installed. */
+  function inverterPrice(kwp, opts) {
+    var o = Object.assign({}, DEFAULTS, opts || {});
+    return kwp > 0 ? o.inverterCost + o.inverterPerKwp * kwp : 0;
+  }
+
   /* Money, energy and car figures for a set of panels (monthly AC kWh) and the settings. */
   function finance(monthlyGen, kwp, opts) {
     var o = Object.assign({}, DEFAULTS, opts || {});
@@ -1446,8 +1453,9 @@
     var withPv = simulateYear(monthlyGen, o);
     var before = billWithoutPanels(o);
     var pvCost = kwp > 0 ? o.fixedCost + o.costPerKwp * kwp : 0;
+    var inverterCost = inverterPrice(kwp, o);
     var batteryCost = batteryPrice(o.batteryKwh, o);
-    var cost = pvCost + batteryCost;
+    var cost = pvCost + inverterCost + batteryCost;
     var exportIncome = withPv.exported * o.exportPrice / 100;
     var billBefore = before.cost / 100, billAfter = (withPv.cost / 100) + exportIncome;
     var billSaving = billBefore - billAfter;
@@ -1460,7 +1468,7 @@
       var fade = Math.pow(1 - o.degradation / 100, y - 1);
       var rise = Math.pow(1 + o.priceRise / 100, y - 1);
       var saving = (billSaving * rise + exportIncome) * fade;
-      var spend = (y === 12 && kwp > 0) ? o.inverterReplace : 0;
+      var spend = y === 12 ? inverterCost : 0;   // a new inverter in year 12, at today's price
       if (batteryCost && y === o.batteryLife + 1) spend += batteryCost * o.batteryReplaceShare;
       var prev = cumulative;
       cumulative += saving - spend;
@@ -1477,6 +1485,7 @@
       coverShare: totalUse > 0 ? selfUse / totalUse : 0,
       exported: withPv.exported,
       pvCost: pvCost,
+      inverterCost: inverterCost,
       batteryCost: batteryCost,
       cost: cost,
       savingYear1: year1,
@@ -1667,6 +1676,7 @@
     maxBattery: maxBattery,
     batteryOptions: batteryOptions,
     batteryPrice: batteryPrice,
+    inverterPrice: inverterPrice,
     solarDayShape: solarDayShape,
     homography: homography,
     applyH: applyH,

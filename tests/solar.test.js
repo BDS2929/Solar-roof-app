@@ -97,7 +97,8 @@ test('summer months produce far more than winter', () => {
 test('finance: a typical 4.4 kWp system pays back in a plausible time', () => {
   const monthly = S.yieldPerKwp(LAT, 35, 180, 14).monthly.map(x => x * 4.4);
   const f = S.finance(monthly, 4.4, {});
-  assert.ok(Math.abs(f.cost - (1800 + 1150 * 4.4)) < 1e-6);
+  assert.ok(Math.abs(f.cost - (1000 + 1150 * 4.4 + 600 + 100 * 4.4)) < 1e-6);
+  assert.ok(Math.abs(f.inverterCost - (600 + 100 * 4.4)) < 1e-6);
   assert.ok(f.selfUse > 0 && f.selfUse < f.generation);
   assert.ok(Math.abs(f.selfUse + f.exported - f.generation) < 1e-6);
   assert.ok(f.payback > 5 && f.payback < 15, `payback ${f.payback}`);

@@ -375,6 +375,7 @@ var HELV_B = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 3
 
     y = heading(pdf, 'Money', y);
     var money1 = [['Panels, installed', money(d.pvCost)]];
+    if (d.inverterCost) money1.push(['Inverter, installed (replaced in year 12)', money(d.inverterCost)]);
     if (d.batteryCost) money1.push(['Battery, ' + fmt(d.batteryKwh, 1) + ' kWh, installed', money(d.batteryCost)]);
     money1.push(['Total cost', money(d.cost)]);
     money1.push(['Electricity bill a year', money(d.billBefore) + ' -> ' + money(d.billAfter)]);
