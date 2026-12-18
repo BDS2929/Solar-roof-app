@@ -753,3 +753,13 @@ test('gutter edge: tapping an edge sets the slope to face out across it, whichev
   const e = S.nearestEdge(rect, tap);
   assert.strictEqual(e.i, 2); assert.ok(Math.abs(e.d - 0.3) < 0.01);
 });
+
+test('battery payback counts its replacement: one that loses money over 25 years never pays back', () => {
+  const o = S.batteryOptions(G35, 3.5, {});
+  [2, 5, 10, 20].forEach(kwh => {
+    const b = S.batteryFigures(G35, 3.5, { batteryKwh: 0 }, kwh, o.base);
+    if (b.gain < 0) assert.strictEqual(b.payback, null, kwh + ' kWh loses money, so no payback');
+    if (b.payback !== null) assert.ok(b.payback <= 25 && b.gain > -1, kwh + ' kWh pays back within the 25 years');
+    assert.ok(Math.abs(b.systemNet - b.finance.net) < 1e-6);
+  });
+});

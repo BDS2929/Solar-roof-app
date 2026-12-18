@@ -1527,6 +1527,18 @@
    * What a battery of a given size adds to these panels, compared with no battery, for the
    * household as set in opts (car, heat pump and tariff included).
    */
+  /* When a battery's own savings have paid back what it cost, year by year with rising prices and the
+     replacement when it wears out (null if not within the years worked out). */
+  function batteryPayback(f, base) {
+    var prev = -f.batteryCost;
+    for (var y = 0; y < f.cumulative.length; y++) {
+      var d = f.cumulative[y] - base.cumulative[y];
+      if (d >= 0 && prev < 0) return y + (-prev) / Math.max(d - prev, 1e-9);
+      prev = d;
+    }
+    return null;
+  }
+
   function batteryFigures(monthlyGen, kwp, opts, kwh, base) {
     var o = Object.assign({}, DEFAULTS, opts || {});
     base = base || finance(monthlyGen, kwp, Object.assign({}, o, { batteryKwh: 0 }));
@@ -1543,7 +1555,8 @@
     return {
       night: night,
       kwh: kwh, cost: f.batteryCost, yearlySaving: saving, gain: f.net - base.net,
-      payback: saving > 0 ? f.batteryCost / saving : null,
+      payback: batteryPayback(f, base),
+      systemNet: f.net,
       selfUseBefore: base.selfUseShare, selfUseAfter: f.selfUseShare,
       coverBefore: base.coverShare, coverAfter: f.coverShare,
       car: f.car, carBefore: base.car, finance: f

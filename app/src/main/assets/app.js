@@ -1640,7 +1640,7 @@
     if (s.batteryKwh > 0) {
       var b = S.batteryFigures(R.gen, R.kwp, R.mo, s.batteryKwh);
       bat = 'A ' + fmt(s.batteryKwh, 1) + ' kWh battery is included in these figures. It costs about ' + money(b.cost) +
-        ' installed and adds about ' + money(b.yearlySaving) + ' a year to the saving' + (b.payback ? ', paying for itself in about ' + fmt(b.payback, 1) + ' years' : '') +
+        ' installed and adds about ' + money(b.yearlySaving) + ' a year to the saving' + (b.payback ? ', paying for itself in about ' + fmt(b.payback, 1) + ' years' : ', not paying for itself within ' + s.years + ' years on its own') +
         '. Solar used at home rises from ' + fmt(b.selfUseBefore * 100) + '% to ' + fmt(b.selfUseAfter * 100) + '% of the output.' +
         (b.night && b.night.on ? ' It is also filled from the grid at the night rate (about ' + fmt(b.night.kwh) + ' kWh a year), saving about ' + money(b.night.saving) + ' a year.' : '');
     } else {
@@ -2664,13 +2664,15 @@
     }
     html += '<div class="card">' +
       line('Battery cost<div class="muted small">installed with the panels</div>', money(b.cost)) +
-      line('Extra saving', money(b.yearlySaving) + ' a year<div class="muted small">' + (b.payback ? 'pays back in ' + fmt(b.payback, 1) + ' years' : 'does not pay back') + '</div>') +
+      line('Extra saving', money(b.yearlySaving) + ' a year<div class="muted small">' + (b.payback ? 'pays back in ' + fmt(b.payback, 1) + ' years' : 'does not pay back within ' + settings.years + ' years') + '</div>') +
       line('Solar used at home', pct(b.selfUseBefore) + ' → ' + pct(b.selfUseAfter) +
         '<div class="muted small">covers ' + pct(b.coverBefore) + ' → ' + pct(b.coverAfter) + ' of your use</div>') +
       nightLine(b) +
       (b.car ? line('Car charged from it', fmt(b.car.battery) + ' kWh a year<div class="muted small">' + fmt(b.car.battery / b.car.total * 100) + '% of the car\'s charging</div>') : '') +
-      line(settings.years + '-year gain from it<div class="muted small">includes a new battery after ' + settings.batteryLife + ' years</div>',
+      line(settings.years + '-year gain from the battery alone<div class="muted small">on top of the panels; includes a new battery after ' + settings.batteryLife + ' years</div>',
         '<span style="color:' + (b.gain >= 0 ? 'var(--good)' : 'var(--bad)') + '">' + money(b.gain) + '</span>') +
+      line(settings.years + '-year gain, whole system<div class="muted small">panels and this battery together, as in the PDF when it is included</div>',
+        '<span style="color:' + (b.systemNet >= 0 ? 'var(--good)' : 'var(--bad)') + '">' + money(b.systemNet) + '</span>') +
       '</div>';
     var inc = settings.batteryKwh || 0;
     if (inc && Math.abs(inc - b.kwh) < 0.01) {
